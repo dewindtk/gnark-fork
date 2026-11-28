@@ -23,14 +23,28 @@ type Digest = [sha256.Size]byte
 // are evaluations of the hash function on disjoint sets of inputs. BCS
 // (ePrint 2016/116, §6) separates only the challenge oracle from the rest;
 // this is stricter.
+//
+// A salted leaf is hashed together with a random 32-byte salt, under its own
+// prefix. The hash of an unopened leaf then reveals nothing about its
+// content; this is how BCS makes the Merkle commitment hiding (ePrint
+// 2016/116, §7.4).
 const (
-	prefixLeaf = 0x10
-	prefixNode = 0x11
+	prefixLeaf       = 0x10
+	prefixNode       = 0x11
+	prefixSaltedLeaf = 0x12
 )
 
-func hashLeaf(vals []fr.Element) Digest {
+// SaltSize is the length of a leaf salt in bytes.
+const SaltSize = 32
+
+func hashLeaf(vals []fr.Element, salt []byte) Digest {
 	h := sha256.New()
-	h.Write([]byte{prefixLeaf})
+	if salt == nil {
+		h.Write([]byte{prefixLeaf})
+	} else {
+		h.Write([]byte{prefixSaltedLeaf})
+		h.Write(salt)
+	}
 	for i := range vals {
 		b := vals[i].Bytes()
 		h.Write(b[:])
@@ -56,11 +70,15 @@ type merkleTree struct {
 }
 
 // newMerkleTree builds a tree over a power-of-two number of leaves.
-func newMerkleTree(leaves [][]fr.Element) *merkleTree {
+func newMerkleTree(leaves [][]fr.Element, salts [][]byte) *merkleTree {
 	level := make([]Digest, len(leaves))
 	par.Range(len(leaves), 256, func(start, end int) {
 		for i := start; i < end; i++ {
-			level[i] = hashLeaf(leaves[i])
+			var salt []byte
+			if salts != nil {
+				salt = salts[i]
+			}
+			level[i] = hashLeaf(leaves[i], salt)
 		}
 	})
 	t := &merkleTree{levels: [][]Digest{level}}
@@ -92,7 +110,7 @@ func (t *merkleTree) path(idx int) []Digest {
 
 // verifyPath checks that leaf sits at position idx of a tree with nbLeaves
 // leaves and the given root.
-func verifyPath(root Digest, nbLeaves, idx int, leaf []fr.Element, path []Digest) bool {
+func verifyPath(root Digest, nbLeaves, idx int, leaf []fr.Element, salt []byte, path []Digest) bool {
 	depth := 0
 	for 1<<depth < nbLeaves {
 		depth++
@@ -100,7 +118,7 @@ func verifyPath(root Digest, nbLeaves, idx int, leaf []fr.Element, path []Digest
 	if len(path) != depth || idx < 0 || idx >= nbLeaves {
 		return false
 	}
-	cur := hashLeaf(leaf)
+	cur := hashLeaf(leaf, salt)
 	for _, sib := range path {
 		if idx&1 == 0 {
 			cur = hashNode(cur, sib)

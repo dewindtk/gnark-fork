@@ -5,11 +5,15 @@ package hyperplonk
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"math/rand"
 	"testing"
 
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
+
+	"github.com/consensys/gnark/backend/hyperplonk/internal/rnd"
 )
 
 func encodeProof(t testing.TB, p *Proof) []byte {
@@ -23,7 +27,7 @@ func encodeProof(t testing.TB, p *Proof) []byte {
 
 func sampleProof(t testing.TB) (fixture, *Proof, []byte) {
 	f := newLargerFixture(t, UniqueDecoding)
-	proof, err := proveWires(f.pk, f.public, f.a, f.b, f.c)
+	proof, err := proveWires(f.pk, f.public, f.w)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +84,7 @@ func TestKeyRoundTrip(t *testing.T) {
 		t.Fatal("verifying key inside the decoded proving key differs")
 	}
 	// a proof made with the decoded proving key verifies under the decoded verifying key
-	proof, err := proveWires(&pk, f.public, f.a, f.b, f.c)
+	proof, err := proveWires(&pk, f.public, f.w)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +111,7 @@ func TestKeyDecodingRejects(t *testing.T) {
 		"vk: too many rows":           mod(vkEnc, 8, MaxLogSize+1),
 		"vk: unknown regime":          mod(vkEnc, 16, 2),
 		"vk: truncated":               vkEnc[:len(vkEnc)-1],
-		"vk: too many publics":        mod(vkEnc, 12, 200),
+		"vk: too many publics":        mod(vkEnc, 10, 1), // 65536 + … public inputs for 512 rows
 		"pk: a table value changed":   mod(pkEnc, len(vkEnc)+40, pkEnc[len(vkEnc)+40]^1),
 		"pk: commitment root changed": mod(pkEnc, len(vkEnc)-1, pkEnc[len(vkEnc)-1]^1),
 		"pk: truncated":               pkEnc[:len(pkEnc)-1],
@@ -128,7 +132,7 @@ func TestKeyDecodingRejects(t *testing.T) {
 	if _, err := vk.ReadFrom(bytes.NewReader(mod(vkEnc, 20, vkEnc[20]^1))); err != nil {
 		t.Fatal(err)
 	}
-	proof, _ := proveWires(f.pk, f.public, f.a, f.b, f.c)
+	proof, _ := proveWires(f.pk, f.public, f.w)
 	if Verify(proof, &vk, f.public) == nil {
 		t.Fatal("proof verified under a key with another circuit hash")
 	}
@@ -206,8 +210,12 @@ func TestHugeLengthsAreRejected(t *testing.T) {
 // FuzzProofReadFrom: decoding and verifying arbitrary bytes never panics and
 // never accepts anything but the genuine proof.
 func FuzzProofReadFrom(f *testing.F) {
+	// Proofs are randomized. The fuzzing engine runs this function in several
+	// processes, which must all hold the same genuine proof, so the prover's
+	// randomness comes from a fixed stream here.
+	rnd.Reader = &stream{}
 	fx := newFixture(f, UniqueDecoding)
-	proof, err := proveWires(fx.pk, fx.public, fx.a, fx.b, fx.c)
+	proof, err := proveWires(fx.pk, fx.public, fx.w)
 	if err != nil {
 		f.Fatal(err)
 	}
@@ -230,4 +238,23 @@ func FuzzProofReadFrom(f *testing.F) {
 			}
 		}
 	})
+}
+
+// stream is a deterministic source of bytes: sha256 in counter mode.
+type stream struct {
+	ctr uint64
+	buf []byte
+}
+
+func (s *stream) Read(p []byte) (int, error) {
+	for len(s.buf) < len(p) {
+		var c [8]byte
+		binary.BigEndian.PutUint64(c[:], s.ctr)
+		s.ctr++
+		h := sha256.Sum256(c[:])
+		s.buf = append(s.buf, h[:]...)
+	}
+	copy(p, s.buf[:len(p)])
+	s.buf = s.buf[len(p):]
+	return len(p), nil
 }

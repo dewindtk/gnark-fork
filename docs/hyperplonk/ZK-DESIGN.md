@@ -1,6 +1,6 @@
 # Zero knowledge — analysis and options
 
-> Note: zero knowledge was removed from the backend by user decision (performance is the goal). This document describes the variant kept on the local branch `hyperplonk-whir-zk`; it does not describe the current code on `hyperplonk-whir`.
+> Note: this document is the exploration that led to the zero-knowledge variant, and describes its first version (local branch `hyperplonk-whir-zk`). The version built on the optimised code (branch `hyperplonk-whir-zk2`) is described and argued in `ZK-SECURITY.md`. It differs in one respect: W has no extra blinding variable; the blinding sits in column 3 of w (ZK-SECURITY.md, step 3a), and the step left conditional in §15.2 below is proven there. Branch `hyperplonk-whir` has no zero knowledge.
 
 Status: exploration. §1–§6 are the first analysis; §7–§10 add a candidate construction found afterwards and the experiments that support it. No protocol code yet. Sections of the sources not yet read are named in §5 and §10.
 

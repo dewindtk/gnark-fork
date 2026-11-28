@@ -11,6 +11,7 @@ import (
 
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
+	"github.com/consensys/gnark-crypto/ecc/bn254/fr/polynomial"
 	"github.com/consensys/gnark/backend"
 	cs "github.com/consensys/gnark/constraint/bn254"
 	"github.com/consensys/gnark/constraint/solver"
@@ -18,32 +19,35 @@ import (
 	"github.com/consensys/gnark/frontend/cs/scs"
 	"github.com/consensys/gnark/internal/backend/circuits"
 
+	"github.com/consensys/gnark/backend/hyperplonk/internal/piop"
 	"github.com/consensys/gnark/backend/hyperplonk/internal/whir"
 )
 
 // proofSize counts 32 bytes per field element and per digest.
 func proofSize(p *Proof) int {
 	n := 32 + 32 // root and out-of-domain answer of W
-	for _, r := range p.PIOP.Gate.Rounds {
+	for _, r := range p.PIOP.Gate {
 		n += 32 * len(r)
 	}
 	n += 32 * len(p.PIOP.GateEvals)
 	n += 32 * 2 // the two products
-	for _, l := range p.PIOP.Perm.Prod.Layers {
+	for _, l := range p.PIOP.Layers {
 		for _, r := range l.Rounds {
 			n += 32 * len(r)
 		}
-		n += 32 * len(l.Evals)
+		n += 32 * len(l.Vals)
 	}
 	n += 32 * 2 // w and s_σ at the wiring point
+	n += 32 * (len(p.PIOP.Lin.Quotient) + 1)
 	for _, row := range p.Values {
 		n += 32 * len(row)
 	}
 	o := p.Opening
+	n += 32 * (1 + len(o.MaskValues) + len(o.MaskOOD))
 	queries := func(qs []whir.Query) {
 		for _, q := range qs {
 			for t := range q.Leaves {
-				n += 32 * (len(q.Leaves[t]) + len(q.Paths[t]))
+				n += 32*(len(q.Leaves[t])+len(q.Paths[t])) + len(q.Salts[t])
 			}
 		}
 	}
@@ -152,11 +156,11 @@ func (c *squareMul) Define(api frontend.API) error {
 }
 
 type fixture struct {
-	spr     *cs.SparseR1CS
-	pk      *ProvingKey
-	vk      *VerifyingKey
-	public  fr.Vector
-	a, b, c []fr.Element
+	spr    *cs.SparseR1CS
+	pk     *ProvingKey
+	vk     *VerifyingKey
+	public fr.Vector
+	w      [4][]fr.Element
 }
 
 func newFixture(t testing.TB, regime Regime) fixture {
@@ -184,14 +188,18 @@ func newFixtureFor(t testing.TB, regime Regime, circuit, assignment frontend.Cir
 		t.Fatal(err)
 	}
 	s := sol.(*cs.SparseR1CSSolution)
-	clone := func(v fr.Vector) []fr.Element { return append([]fr.Element(nil), v...) }
-	return fixture{spr, pk, vk, clone(w.Vector().(fr.Vector)[:vk.NbPublic]), clone(s.L), clone(s.R), clone(s.O)}
+	wires, err := pk.index.Wires(s.L, s.R, s.O)
+	if err != nil {
+		t.Fatal(err)
+	}
+	public := append(fr.Vector(nil), w.Vector().(fr.Vector)[:vk.NbPublic]...)
+	return fixture{spr, pk, vk, public, wires}
 }
 
 func TestBothRegimes(t *testing.T) {
 	for _, regime := range []Regime{UniqueDecoding, Johnson} {
 		f := newFixture(t, regime)
-		proof, err := proveWires(f.pk, f.public, f.a, f.b, f.c)
+		proof, err := proveWires(f.pk, f.public, f.w)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -202,7 +210,7 @@ func TestBothRegimes(t *testing.T) {
 	}
 	// a proof made for one regime must not verify under the other
 	ud, jb := newFixture(t, UniqueDecoding), newFixture(t, Johnson)
-	proof, _ := proveWires(ud.pk, ud.public, ud.a, ud.b, ud.c)
+	proof, _ := proveWires(ud.pk, ud.public, ud.w)
 	if err := Verify(proof, jb.vk, jb.public); err == nil {
 		t.Fatal("proof for unique decoding accepted under the Johnson key")
 	}
@@ -215,7 +223,7 @@ func TestCheatersEndToEnd(t *testing.T) {
 	var one fr.Element
 	one.SetOne()
 	rejected := func(t *testing.T, f fixture, public fr.Vector) {
-		proof, err := proveWires(f.pk, f.public, f.a, f.b, f.c)
+		proof, err := proveWires(f.pk, f.public, f.w)
 		if err != nil {
 			// The prover derives the evaluation claims by running the PIOP
 			// verifier on its own messages. If that already fails, no proof
@@ -234,12 +242,12 @@ func TestCheatersEndToEnd(t *testing.T) {
 
 	t.Run("gate violated", func(t *testing.T) {
 		f := newFixture(t, UniqueDecoding)
-		f.c[f.vk.NbPublic].Add(&f.c[f.vk.NbPublic], &one)
+		f.w[2][f.vk.NbPublic].Add(&f.w[2][f.vk.NbPublic], &one)
 		rejected(t, f, f.public)
 	})
 	t.Run("copy constraint broken", func(t *testing.T) {
 		f := newFixture(t, UniqueDecoding)
-		f.b[0].Add(&f.b[0], &one) // gate-free slot wired to variable 0
+		f.w[1][0].Add(&f.w[1][0], &one) // gate-free slot wired to variable 0
 		rejected(t, f, f.public)
 	})
 	t.Run("false public input", func(t *testing.T) {
@@ -261,7 +269,7 @@ func TestTamperedProofs(t *testing.T) {
 	var one fr.Element
 	one.SetOne()
 	fresh := func() *Proof {
-		p, err := proveWires(f.pk, f.public, f.a, f.b, f.c)
+		p, err := proveWires(f.pk, f.public, f.w)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -271,21 +279,24 @@ func TestTamperedProofs(t *testing.T) {
 		t.Fatal(err)
 	}
 	cases := map[string]func(p *Proof){
-		"w commitment":        func(p *Proof) { p.PIOP.WCommit[0] ^= 1 },
-		"w out-of-domain":     func(p *Proof) { p.PIOP.WOOD.Add(&p.PIOP.WOOD, &one) },
-		"gate sumcheck":       func(p *Proof) { p.PIOP.Gate.Rounds[0][2].Add(&p.PIOP.Gate.Rounds[0][2], &one) },
-		"selector evaluation": func(p *Proof) { p.PIOP.GateEvals[0].Add(&p.PIOP.GateEvals[0], &one) },
-		"wire evaluation":     func(p *Proof) { p.PIOP.GateEvals[6].Add(&p.PIOP.GateEvals[6], &one) },
-		"wiring sumcheck":     func(p *Proof) { r := p.PIOP.Perm.Prod.Layers[3].Rounds[0]; r[2].Add(&r[2], &one) },
-		"wiring layer value":  func(p *Proof) { e := &p.PIOP.Perm.Prod.Layers[2].Evals[1]; e.Add(e, &one) },
-		"one product":         func(p *Proof) { p.PIOP.Perm.Prod.Roots[0].Add(&p.PIOP.Perm.Prod.Roots[0], &one) },
+		"w commitment":           func(p *Proof) { p.PIOP.WCommit[0] ^= 1 },
+		"w out-of-domain":        func(p *Proof) { p.PIOP.WOOD.Add(&p.PIOP.WOOD, &one) },
+		"gate sumcheck":          func(p *Proof) { p.PIOP.Gate[0][2].Add(&p.PIOP.Gate[0][2], &one) },
+		"selector evaluation":    func(p *Proof) { p.PIOP.GateEvals[0].Add(&p.PIOP.GateEvals[0], &one) },
+		"wire evaluation":        func(p *Proof) { p.PIOP.GateEvals[6].Add(&p.PIOP.GateEvals[6], &one) },
+		"wiring sumcheck":        func(p *Proof) { r := p.PIOP.Layers[3].Rounds[0]; r[2].Add(&r[2], &one) },
+		"wiring layer value":     func(p *Proof) { e := &p.PIOP.Layers[2].Vals[1]; e.Add(e, &one) },
+		"wiring layer product":   func(p *Proof) { e := &p.PIOP.Layers[2].Vals[4]; e.Add(e, &one) },
+		"linearization quotient": func(p *Proof) { e := &p.PIOP.Lin.Quotient[1]; e.Add(e, &one) },
+		"linearization value":    func(p *Proof) { p.PIOP.Lin.V.Add(&p.PIOP.Lin.V, &one) },
+		"one product":            func(p *Proof) { p.PIOP.Roots[0].Add(&p.PIOP.Roots[0], &one) },
 		"both products": func(p *Proof) {
 			for i := range 2 {
-				p.PIOP.Perm.Prod.Roots[i].Add(&p.PIOP.Perm.Prod.Roots[i], &one)
+				p.PIOP.Roots[i].Add(&p.PIOP.Roots[i], &one)
 			}
 		},
-		"w at the wiring point":     func(p *Proof) { p.PIOP.Perm.WAt.Add(&p.PIOP.Perm.WAt, &one) },
-		"sigma at the wiring point": func(p *Proof) { p.PIOP.Perm.SigmaAt.Add(&p.PIOP.Perm.SigmaAt, &one) },
+		"w at the wiring point":     func(p *Proof) { p.PIOP.WAt.Add(&p.PIOP.WAt, &one) },
+		"sigma at the wiring point": func(p *Proof) { p.PIOP.SigmaAt.Add(&p.PIOP.SigmaAt, &one) },
 		"short w commitment":        func(p *Proof) { p.PIOP.WCommit = p.PIOP.WCommit[:31] },
 		"missing opening":           func(p *Proof) { p.Opening = nil },
 		"missing values":            func(p *Proof) { p.Values = p.Values[:nbPolys-1] },
@@ -323,7 +334,7 @@ func TestTamperedProofs(t *testing.T) {
 // under the key of another, even of the same size.
 func TestOtherCircuit(t *testing.T) {
 	f := newFixture(t, UniqueDecoding)
-	proof, _ := proveWires(f.pk, f.public, f.a, f.b, f.c)
+	proof, _ := proveWires(f.pk, f.public, f.w)
 	vk := *f.vk
 	vk.Root[0] ^= 1 // other preprocessed polynomials
 	vk.Digest = vk.digest()
@@ -419,5 +430,140 @@ func TestDigestCoversTheKey(t *testing.T) {
 		if vk.digest() == ref {
 			t.Errorf("digest does not depend on %s", name)
 		}
+	}
+}
+
+// randomColumns lists the entries of the committed W that are uniform and
+// not spent as pad: the random rows of the wire columns and the rows of
+// column 3 outside the pad. Slot col·n + i of w is entry 4·i + col of W.
+func randomColumns(idx *piop.Index) []int {
+	n := 1 << idx.NumVars
+	var cols []int
+	for _, s := range idx.RandomSlots() {
+		cols = append(cols, 4*(s%n)+s/n)
+	}
+	return cols
+}
+
+// Zero knowledge at the level of the whole proof, as a structural check
+// (docs/hyperplonk/ZK-SECURITY.md, step 3).
+//
+// The evaluation table of a proof holds W on every form of the batch. Apart
+// from the merged pad constraint, whose value is a public constant, each of
+// these values is a linear function of the random entries of W that are not
+// pad. Full row rank means they are jointly uniform, whatever the witness and
+// the pad are. The commitment openings are covered by the same entries
+// (TestJointRank); here the test also checks that there are enough of them.
+func TestRevealedValuesOfWAreUniform(t *testing.T) {
+	for _, regime := range []Regime{UniqueDecoding, Johnson} {
+		f := newFixture(t, regime)
+		proof, err := proveWires(f.pk, f.public, f.w)
+		if err != nil {
+			t.Fatal(err)
+		}
+		claims, linear, tr, err := piop.Verify(f.vk.index(), f.public, proof.PIOP)
+		if err != nil {
+			t.Fatal(err)
+		}
+		forms, _, err := statement(claims, linear, tr.Challenge("constraints"), f.vk.NumVars)
+		if err != nil {
+			t.Fatal(err)
+		}
+		size := 4 << f.vk.NumVars
+		cols := randomColumns(f.pk.index)
+		var mat [][]fr.Element
+		for _, form := range forms[:len(forms)-1] { // all but the pad constraint
+			row := make(polynomial.MultiLin, size)
+			row[0].SetOne()
+			row.Eq(form[0].Point)
+			sub := make([]fr.Element, len(cols))
+			for j, c := range cols {
+				sub[j] = row[c]
+			}
+			mat = append(mat, sub)
+		}
+		if got := rankOf(mat); got != len(mat) {
+			t.Fatalf("%v: rank %d for %d values of W", regime, got, len(mat))
+		}
+		// room: blinded coefficients against opened codeword values and the
+		// four other values that draw on them
+		params, _ := f.vk.params()
+		opened := params.Rounds[0].Queries << params.Rounds[0].Fold
+		blinding := 1<<f.vk.NumVars - piop.PadSize(f.vk.NumVars)
+		if blinding < opened+4 {
+			t.Fatalf("%v: %d blinded coefficients for %d opened codeword values", regime, blinding, opened)
+		}
+		t.Logf("%-14v 2^%d rows: %d values of W on forms, rank %d; %d blinded coefficients for %d opened codeword values", regime, f.vk.NumVars, len(mat), len(mat), blinding, opened)
+	}
+}
+
+func rankOf(m [][]fr.Element) int {
+	rows := make([][]fr.Element, len(m))
+	for i := range m {
+		rows[i] = append([]fr.Element(nil), m[i]...)
+	}
+	r := 0
+	for col := 0; r < len(rows) && col < len(rows[0]); col++ {
+		piv := -1
+		for i := r; i < len(rows); i++ {
+			if !rows[i][col].IsZero() {
+				piv = i
+				break
+			}
+		}
+		if piv < 0 {
+			continue
+		}
+		rows[r], rows[piv] = rows[piv], rows[r]
+		var inv fr.Element
+		inv.Inverse(&rows[r][col])
+		for i := r + 1; i < len(rows); i++ {
+			if rows[i][col].IsZero() {
+				continue
+			}
+			var f, t fr.Element
+			f.Mul(&rows[i][col], &inv)
+			for j := col; j < len(rows[0]); j++ {
+				t.Mul(&f, &rows[r][j])
+				rows[i][j].Sub(&rows[i][j], &t)
+			}
+		}
+		r++
+	}
+	return r
+}
+
+// The committed W holds column j of w at the entries 4·i + j, and the
+// prover's commitment to W is salted.
+func TestRotateAndSalt(t *testing.T) {
+	table := make(polynomial.MultiLin, 64)
+	for i := range table {
+		table[i].SetUint64(uint64(i + 1))
+	}
+	rot := rotate(table)
+	point := make([]fr.Element, 6)
+	for i := range point {
+		point[i].SetUint64(uint64(7 + 3*i))
+	}
+	want := table.Evaluate(point, nil)
+	if got := rot.Evaluate(rotatePoint(point), nil); !got.Equal(&want) {
+		t.Fatal("rotate and rotatePoint disagree")
+	}
+	// every opened leaf of the W tree and of the mask tree carries a salt;
+	// the setup tree, which holds public polynomials, does not
+	f := newFixture(t, UniqueDecoding)
+	proof, err := proveWires(f.pk, f.public, f.w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range proof.Opening.Rounds[0].Queries {
+		if len(q.Salts) != 3 || len(q.Salts[0]) != 0 || len(q.Salts[1]) != whir.SaltSize || len(q.Salts[2]) != whir.SaltSize {
+			t.Fatal("salts: want none for the setup tree, one each for W and the mask")
+		}
+	}
+	// two proofs of the same statement share no commitment
+	proof2, _ := proveWires(f.pk, f.public, f.w)
+	if string(proof.PIOP.WCommit) == string(proof2.PIOP.WCommit) || proof.Opening.MaskRoot == proof2.Opening.MaskRoot {
+		t.Fatal("commitments repeat across proofs")
 	}
 }

@@ -50,7 +50,7 @@ func verifyFull(numVars int, p Proof, first, second polynomial.MultiLin) error {
 // The identity each iteration rests on:
 // V_i(z) = Σ_x eq(z, x)·V_{i+1}(x, 0)·V_{i+1}(x, 1) for z outside the hypercube.
 func TestLayerIdentity(t *testing.T) {
-	layers := tree(randomTable(5))
+	layers := Tree(randomTable(5))
 	for i := 0; i < 5; i++ {
 		z := make([]fr.Element, i)
 		for k := range z {
@@ -61,7 +61,7 @@ func TestLayerIdentity(t *testing.T) {
 		if i > 0 {
 			eq.Eq(z)
 		}
-		l, r := halves(layers[i+1])
+		l, r := Halves(layers[i+1])
 		var sum, term fr.Element
 		for x := range eq {
 			term.Mul(&l[x], &r[x]).Mul(&term, &eq[x])

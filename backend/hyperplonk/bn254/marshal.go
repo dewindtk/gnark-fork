@@ -12,7 +12,6 @@ import (
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr/polynomial"
 
-	"github.com/consensys/gnark/backend/hyperplonk/internal/grandprod"
 	"github.com/consensys/gnark/backend/hyperplonk/internal/piop"
 	"github.com/consensys/gnark/backend/hyperplonk/internal/whir"
 )
@@ -36,7 +35,7 @@ import (
 // polynomials of 2^(MaxLogSize+3) values at rate 1/8: about 1 GB at 17.
 const MaxLogSize = 17
 
-const version = 2
+const version = 5
 
 var (
 	magicVK    = [4]byte{'g', 'h', 'p', 'V'}
@@ -53,7 +52,7 @@ const (
 	maxRounds  = 32   // sumcheck rounds in one message group
 	maxDegree  = 8    // values per sumcheck round
 	maxPolys   = 16   // rows of the evaluation table
-	maxPoints  = 64   // columns of the evaluation table
+	maxPoints  = 64   // columns of the evaluation table (forms)
 	maxIter    = 32   // WHIR iterations
 	maxQueries = 1024 // openings per oracle
 	maxTrees   = 8    // commitments opened per query
@@ -241,6 +240,7 @@ func (pk *ProvingKey) WriteTo(out io.Writer) (int64, error) {
 	w.bytes(append(magicPK[:], version))
 	pk.Vk.write(w)
 	idx := pk.index
+	w.u32(idx.Used)
 	for _, t := range []polynomial.MultiLin{idx.QL, idx.QR, idx.QM, idx.QO, idx.QC, idx.Sigma} {
 		for i := range t {
 			w.elem(&t[i])
@@ -262,6 +262,10 @@ func (pk *ProvingKey) ReadFrom(in io.Reader) (int64, error) {
 	}
 	n := 1 << vk.NumVars
 	idx := &piop.Index{NumVars: vk.NumVars, NbPublic: vk.NbPublic}
+	idx.Used = r.u32(n)
+	if r.err == nil && (idx.Used < vk.NbPublic || n-idx.Used < piop.MinRandomRows) {
+		r.fail("row counts are inconsistent")
+	}
 	for _, t := range []*polynomial.MultiLin{&idx.QL, &idx.QR, &idx.QM, &idx.QO, &idx.QC} {
 		*t = r.elemsN(n)
 	}
@@ -297,6 +301,8 @@ func writeQueries(w *writer, qs []whir.Query) {
 			for i := range q.Paths[t] {
 				w.bytes(q.Paths[t][i][:])
 			}
+			w.u32(len(q.Salts[t]))
+			w.bytes(q.Salts[t])
 		}
 	}
 }
@@ -315,6 +321,12 @@ func readQueries(r *reader) []whir.Query {
 				r.bytes(path[j][:])
 			}
 			q.Paths = append(q.Paths, path)
+			var salt []byte
+			if n := r.u32(whir.SaltSize); n > 0 {
+				salt = make([]byte, n)
+				r.bytes(salt)
+			}
+			q.Salts = append(q.Salts, salt)
 		}
 		qs = append(qs, q)
 	}
@@ -328,13 +340,13 @@ func (proof *Proof) WriteTo(out io.Writer) (int64, error) {
 	}
 	for _, o := range proof.Opening.Rounds {
 		for _, q := range o.Queries {
-			if len(q.Leaves) != len(q.Paths) {
+			if len(q.Leaves) != len(q.Paths) || len(q.Leaves) != len(q.Salts) {
 				return 0, ErrInvalidProof
 			}
 		}
 	}
 	for _, q := range proof.Opening.FinalQueries {
-		if len(q.Leaves) != len(q.Paths) {
+		if len(q.Leaves) != len(q.Paths) || len(q.Leaves) != len(q.Salts) {
 			return 0, ErrInvalidProof
 		}
 	}
@@ -344,21 +356,23 @@ func (proof *Proof) WriteTo(out io.Writer) (int64, error) {
 	p := proof.PIOP
 	w.bytes(p.WCommit)
 	w.elem(&p.WOOD)
-	w.rounds(p.Gate.Rounds)
+	w.rounds(p.Gate)
 	for i := range p.GateEvals {
 		w.elem(&p.GateEvals[i])
 	}
-	w.elem(&p.Perm.Prod.Roots[0])
-	w.elem(&p.Perm.Prod.Roots[1])
-	w.u32(len(p.Perm.Prod.Layers))
-	for _, l := range p.Perm.Prod.Layers {
+	w.elem(&p.Roots[0])
+	w.elem(&p.Roots[1])
+	w.u32(len(p.Layers))
+	for _, l := range p.Layers {
 		w.rounds(l.Rounds)
-		for i := range l.Evals {
-			w.elem(&l.Evals[i])
+		for i := range l.Vals {
+			w.elem(&l.Vals[i])
 		}
 	}
-	w.elem(&p.Perm.WAt)
-	w.elem(&p.Perm.SigmaAt)
+	w.elem(&p.WAt)
+	w.elem(&p.SigmaAt)
+	w.elems(p.Lin.Quotient)
+	w.elem(&p.Lin.V)
 
 	w.u32(len(proof.Values))
 	for _, row := range proof.Values {
@@ -366,6 +380,9 @@ func (proof *Proof) WriteTo(out io.Writer) (int64, error) {
 	}
 
 	o := proof.Opening
+	w.bytes(o.MaskRoot[:])
+	w.elems(o.MaskValues)
+	w.elems(o.MaskOOD)
 	w.rounds(o.Initial)
 	w.u32(len(o.Rounds))
 	for _, rp := range o.Rounds {
@@ -387,23 +404,25 @@ func (proof *Proof) ReadFrom(in io.Reader) (int64, error) {
 	p := &piop.Proof{WCommit: make([]byte, len(whir.Digest{}))}
 	r.bytes(p.WCommit)
 	r.elem(&p.WOOD)
-	p.Gate.Rounds = r.rounds()
+	p.Gate = r.rounds()
 	for i := range p.GateEvals {
 		r.elem(&p.GateEvals[i])
 	}
-	r.elem(&p.Perm.Prod.Roots[0])
-	r.elem(&p.Perm.Prod.Roots[1])
+	r.elem(&p.Roots[0])
+	r.elem(&p.Roots[1])
 	layers := r.u32(maxRounds)
 	for i := 0; i < layers && r.err == nil; i++ {
-		var l grandprod.LayerProof
+		var l piop.Layer
 		l.Rounds = r.rounds()
-		for j := range l.Evals {
-			r.elem(&l.Evals[j])
+		for j := range l.Vals {
+			r.elem(&l.Vals[j])
 		}
-		p.Perm.Prod.Layers = append(p.Perm.Prod.Layers, l)
+		p.Layers = append(p.Layers, l)
 	}
-	r.elem(&p.Perm.WAt)
-	r.elem(&p.Perm.SigmaAt)
+	r.elem(&p.WAt)
+	r.elem(&p.SigmaAt)
+	p.Lin.Quotient = r.elems(2 * maxRounds)
+	r.elem(&p.Lin.V)
 
 	res := Proof{PIOP: p, Opening: &whir.Proof{}}
 	rows := r.u32(maxPolys)
@@ -412,6 +431,9 @@ func (proof *Proof) ReadFrom(in io.Reader) (int64, error) {
 	}
 
 	o := res.Opening
+	r.bytes(o.MaskRoot[:])
+	o.MaskValues = r.elems(maxPoints + 1)
+	o.MaskOOD = r.elems(maxPolys)
 	o.Initial = r.rounds()
 	iters := r.u32(maxIter)
 	for i := 0; i < iters && r.err == nil; i++ {

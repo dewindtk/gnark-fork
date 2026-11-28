@@ -1,6 +1,6 @@
 # HyperPlonk + WHIR for gnark — our documentation
 
-Branch: `hyperplonk-whir`.
+Branches: `hyperplonk-whir` (no zero knowledge) and `hyperplonk-whir-zk2` (zero-knowledge variant, this branch).
 
 ## Scope
 
@@ -31,7 +31,8 @@ The backend is not zero-knowledge. A zero-knowledge variant (slower) is on the l
 |---|---|
 | `THEORY.md` | Ledger of the claims the implementation relies on: statement, paper, section, verification status. Includes the instantiation over bn254 and the open theory questions. |
 | `PLAN.md` | Design decisions (taken and open) and milestones. Each milestone lists the claims it implements and the tests that check them. |
-| `ZK-DESIGN.md` | What the proof reveals today, the zero-knowledge building blocks in the literature, and the options (proposal for decision). |
+| `ZK-DESIGN.md` | Exploration: what a plain proof reveals, the zero-knowledge building blocks in the literature, options, and the first version of the variant. |
+| `ZK-SECURITY.md` | The zero-knowledge variant as built: construction, security argument for each step with sources, open points, cost. |
 
 ## Verification policy
 

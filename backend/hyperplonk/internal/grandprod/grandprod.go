@@ -60,8 +60,8 @@ type Proof struct {
 	Layers []LayerProof  // iteration i reduces layer i to layer i+1
 }
 
-// tree returns the layers V_0, …, V_d of the product tree of leaves.
-func tree(leaves polynomial.MultiLin) []polynomial.MultiLin {
+// Tree returns the layers V_0, …, V_d of the product tree of leaves.
+func Tree(leaves polynomial.MultiLin) []polynomial.MultiLin {
 	d := 0
 	for 1<<d < len(leaves) {
 		d++
@@ -81,8 +81,8 @@ func tree(leaves polynomial.MultiLin) []polynomial.MultiLin {
 	return layers
 }
 
-// halves splits V_{i+1} into the tables x ↦ V_{i+1}(x, 0) and x ↦ V_{i+1}(x, 1).
-func halves(v polynomial.MultiLin) (polynomial.MultiLin, polynomial.MultiLin) {
+// Halves splits V_{i+1} into the tables x ↦ V_{i+1}(x, 0) and x ↦ V_{i+1}(x, 1).
+func Halves(v polynomial.MultiLin) (polynomial.MultiLin, polynomial.MultiLin) {
 	l := make(polynomial.MultiLin, len(v)/2)
 	r := make(polynomial.MultiLin, len(v)/2)
 	par.Range(len(l), 1<<13, func(start, end int) {
@@ -93,8 +93,8 @@ func halves(v polynomial.MultiLin) (polynomial.MultiLin, polynomial.MultiLin) {
 	return l, r
 }
 
-// gate is eq·(L₁·R₁ + λ·L₂·R₂) on the values [eq, L₁, R₁, L₂, R₂].
-func gate(lambda fr.Element) sumcheck.Gate {
+// Gate is eq·(L₁·R₁ + λ·L₂·R₂) on the values [eq, L₁, R₁, L₂, R₂].
+func Gate(lambda fr.Element) sumcheck.Gate {
 	return sumcheck.Gate{
 		Degree: 3,
 		Eval: func(v []fr.Element) fr.Element {
@@ -107,8 +107,8 @@ func gate(lambda fr.Element) sumcheck.Gate {
 	}
 }
 
-// line returns (1 − t)·a + t·b.
-func line(a, b, t fr.Element) fr.Element {
+// Line returns (1 − t)·a + t·b.
+func Line(a, b, t fr.Element) fr.Element {
 	b.Sub(&b, &a).Mul(&b, &t).Add(&b, &a)
 	return b
 }
@@ -122,7 +122,7 @@ func Prove(tr sumcheck.Challenger, first, second polynomial.MultiLin) (Proof, []
 	if n == 0 || n&(n-1) != 0 || len(second) != n {
 		return Proof{}, nil, [2]fr.Element{}, errors.New("grandprod: tables must have equal power-of-two size")
 	}
-	t1, t2 := tree(first), tree(second)
+	t1, t2 := Tree(first), Tree(second)
 	d := len(t1) - 1
 	proof := Proof{Roots: [2]fr.Element{t1[0][0], t2[0][0]}, Layers: make([]LayerProof, d)}
 	tr.AppendElements("grandprod/roots", proof.Roots[:]...)
@@ -136,15 +136,15 @@ func Prove(tr sumcheck.Challenger, first, second polynomial.MultiLin) (Proof, []
 		if i > 0 {
 			eq.Eq(z)
 		}
-		l1, r1 := halves(t1[i+1])
-		l2, r2 := halves(t2[i+1])
+		l1, r1 := Halves(t1[i+1])
+		l2, r2 := Halves(t2[i+1])
 		tables := []polynomial.MultiLin{eq, l1, r1, l2, r2}
-		rounds, r := sumcheck.ProveRounds(tr, tables, gate(lambda), i)
+		rounds, r := sumcheck.ProveRounds(tr, tables, Gate(lambda), i)
 		lp := LayerProof{Rounds: rounds, Evals: [4]fr.Element{tables[1][0], tables[2][0], tables[3][0], tables[4][0]}}
 		tr.AppendElements("grandprod/evals", lp.Evals[:]...)
 		t := tr.Challenge("grandprod/t")
-		claims[0] = line(lp.Evals[0], lp.Evals[1], t)
-		claims[1] = line(lp.Evals[2], lp.Evals[3], t)
+		claims[0] = Line(lp.Evals[0], lp.Evals[1], t)
+		claims[1] = Line(lp.Evals[2], lp.Evals[3], t)
 		z = append(r, t)
 		proof.Layers[i] = lp
 	}
@@ -170,7 +170,7 @@ func Verify(tr sumcheck.Challenger, numVars int, proof Proof) ([]fr.Element, [2]
 			return nil, [2]fr.Element{}, ErrProofShape
 		}
 		lambda := tr.Challenge("grandprod/lambda")
-		g := gate(lambda)
+		g := Gate(lambda)
 		var claim fr.Element
 		claim.Mul(&lambda, &claims[1]).Add(&claim, &claims[0])
 		r, final, err := sumcheck.VerifyRounds(tr, claim, g.Degree, lp.Rounds)
@@ -187,8 +187,8 @@ func Verify(tr sumcheck.Challenger, numVars int, proof Proof) ([]fr.Element, [2]
 		}
 		tr.AppendElements("grandprod/evals", lp.Evals[:]...)
 		t := tr.Challenge("grandprod/t")
-		claims[0] = line(lp.Evals[0], lp.Evals[1], t)
-		claims[1] = line(lp.Evals[2], lp.Evals[3], t)
+		claims[0] = Line(lp.Evals[0], lp.Evals[1], t)
+		claims[1] = Line(lp.Evals[2], lp.Evals[3], t)
 		z = append(r, t)
 	}
 	return z, claims, nil

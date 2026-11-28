@@ -175,3 +175,13 @@ Evaluation claims the commitment scheme must prove per proof (answers Q3), with 
 (Table as of M3. Since stage S0 there is no ṽ: w is opened at (0,0,r), (0,1,r), (1,0,r), the wiring point q and one out-of-domain point; s_σ at q.)
 
 Implementation decisions taken in M3 and their basis: package comments of `permcheck` and `piop`, and THEORY S4–S9.
+
+### Zero-knowledge variant on the optimised code (branch `hyperplonk-whir-zk2`)
+
+| Milestone | State |
+|---|---|
+| Port of stages S1–S3 onto the optimised code | Done. Masked protocol (`internal/cbip`, `piop/protocol.go`), linear forms in WHIR, salted trees, mask polynomial, `internal/rnd`. Parallel evaluation of forms; the mask is sampled first and committed concurrently with the PIOP (`whir.SampleMask`, `OpenBatchWithMask`); random values are drawn in bulk (`rnd.Fill`). |
+| Blinding without an extra variable | Done. Committed polynomials have the column in the last two variables (`bn254.rotate`); the pad occupies the rows of column 3 with bit reversal < PadSize (`piop.PadRows`); the other rows of column 3 are the blinding. W stays at μ+2 variables. Minimum size 2^12 rows (unique decoding), 2^11 (Johnson). Argument: ZK-SECURITY.md, lemmas A and B. |
+| Tests | Circuit suite 31/31 in both regimes; cheaters and tampered proofs rejected; `whir.TestBlindedWordStaysHidden` with control; `bn254.TestRevealedValuesOfWAreUniform`; `bn254.TestJointRank` (opt-in, 20 s) full rank on the least random configuration, 4 proofs; race detector and fuzz clean. |
+| Measurement | 2^16 rows: prove 450 ms (unique decoding) / 417 ms (Johnson), verify 18.8 / 14.5 ms, proof 1059 / 497 KiB; plonkfri in the same run 2121 ms / 4.1 ms / 990 KiB. Table in ZK-SECURITY.md §5. |
+| Open | Review of lemmas A–C and the composition; verifier time (affine maps of the pad) not optimised. |

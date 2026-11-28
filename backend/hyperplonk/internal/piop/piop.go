@@ -13,7 +13,7 @@ import (
 	"github.com/consensys/gnark/backend/witness"
 	cs "github.com/consensys/gnark/constraint/bn254"
 
-	"github.com/consensys/gnark/backend/hyperplonk/internal/permcheck"
+	"github.com/consensys/gnark/backend/hyperplonk/internal/cbip"
 	"github.com/consensys/gnark/backend/hyperplonk/internal/sumcheck"
 	"github.com/consensys/gnark/backend/hyperplonk/internal/transcript"
 )
@@ -45,14 +45,28 @@ type Claim struct {
 	Z      fr.Element
 }
 
-// Proof is the PIOP transcript: commitments, sumcheck messages and the
-// evaluations the prover asserts.
+// Layer holds the messages of one layer of the wiring argument. All values
+// are masked.
+type Layer struct {
+	Rounds [][]fr.Element // sumcheck rounds, 3 values each
+	// V(r,0), V(r,1) of the first tree, V(r,0), V(r,1) of the second, and the
+	// two products V(r,0)·V(r,1)
+	Vals [6]fr.Element
+}
+
+// Proof is the PIOP transcript. Every message that depends on the witness is
+// either masked by a pad coordinate (the pad is part of the committed w), or
+// an opened value of w, which the random slots of w make uniform.
 type Proof struct {
 	WCommit   []byte
-	WOOD      fr.Element // w at the out-of-domain point drawn after WCommit
-	Gate      sumcheck.Proof
-	GateEvals [8]fr.Element // q_L, q_R, q_M, q_O, q_C, a, b, c at the gate point
-	Perm      permcheck.Proof
+	WOOD      fr.Element     // w at the out-of-domain point drawn after WCommit
+	Gate      [][]fr.Element // gate sumcheck rounds, 4 masked values each
+	GateEvals [8]fr.Element  // q_L, q_R, q_M, q_O, q_C, a, b, c at the gate point, in clear
+	Roots     [2]fr.Element  // the two products, masked
+	Layers    []Layer
+	WAt       fr.Element // w at the wiring point, in clear
+	SigmaAt   fr.Element // s_σ at the wiring point, in clear
+	Lin       cbip.LinearizationProof
 }
 
 // Tables are the polynomials the prover committed to in a proof.
@@ -125,108 +139,77 @@ func Prove(spr *cs.SparseR1CS, idx *Index, fullWitness witness.Witness, commit C
 	if !ok || len(full) < idx.NbPublic {
 		return nil, nil, nil, ErrPublicInputs
 	}
-	return ProveWires(idx, full[:idx.NbPublic], solution.L, solution.R, solution.O, commit)
+	w, err := idx.Wires(solution.L, solution.R, solution.O)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return ProveWires(idx, full[:idx.NbPublic], w, commit)
 }
 
+// testCheat is set by tests to make the prover deviate (see cheat).
+var testCheat cheat
+
 // ProveWires runs the prover on given wire columns, without checking that
-// they satisfy the circuit. Tests use it to build cheating provers.
-func ProveWires(idx *Index, public, a, b, c []fr.Element, commit Commit) (*Proof, *Tables, *transcript.Transcript, error) {
+// they satisfy the circuit. Tests use it to build cheating provers. The pad
+// is read from the rows PadRows of the fourth column.
+func ProveWires(idx *Index, public []fr.Element, wires [4][]fr.Element, commit Commit) (*Proof, *Tables, *transcript.Transcript, error) {
 	n := 1 << idx.NumVars
-	if len(a) != n || len(b) != n || len(c) != n {
-		return nil, nil, nil, fmt.Errorf("hyperplonk: wire columns must have %d entries", n)
+	for _, col := range wires {
+		if len(col) != n {
+			return nil, nil, nil, fmt.Errorf("hyperplonk: wire columns must have %d entries", n)
+		}
 	}
 	if len(public) != idx.NbPublic {
 		return nil, nil, nil, ErrPublicInputs
 	}
 	tr := start(idx, public)
 
-	// 1. commit to the wires
+	// commit to the wires (the pad is among them) and answer the
+	// out-of-domain sample
 	w := make(polynomial.MultiLin, 4*n)
-	copy(w, a)
-	copy(w[n:], b)
-	copy(w[2*n:], c)
+	for c, col := range wires {
+		copy(w[c*n:], col)
+	}
 	wc := commit(w)
 	proof := &Proof{WCommit: wc.Bytes}
 	tr.Append("w", proof.WCommit)
 	proof.WOOD = wc.OOD(tr.Challenge("w/ood"))
 	tr.AppendElements("w/ood/answer", proof.WOOD)
 
-	// 2. gate identity (zerocheck)
 	pi := make(polynomial.MultiLin, n)
 	copy(pi, public)
-	tables := []polynomial.MultiLin{idx.QL, idx.QR, idx.QM, idx.QO, idx.QC, pi, w[:n], w[n : 2*n], w[2*n : 3*n]}
-	gateProof, _, vals, err := sumcheck.ProveZero(tr, tables, gate)
-	if err != nil {
-		return nil, nil, nil, err
+	rows := PadRows(idx.NumVars)
+	pad := make([]fr.Element, len(rows))
+	for j, r := range rows {
+		pad[j] = wires[3][r]
 	}
-	proof.Gate = gateProof
-	copy(proof.GateEvals[:5], vals[:5])
-	copy(proof.GateEvals[5:], vals[6:])
-	tr.AppendElements("gate/evals", proof.GateEvals[:]...)
-
-	// 3. wiring identity (permutation check); nothing further is committed
-	proof.Perm, err = permcheck.Prove(tr, w, idx.Sigma)
-	if err != nil {
+	tape := cbip.NewProverTape(pad)
+	if err := run(tr, tape, idx.NumVars, proof, &proverSide{idx: idx, w: w, pi: pi, cheat: testCheat}); err != nil {
 		return nil, nil, nil, err
 	}
 	return proof, &Tables{W: w}, tr, nil
 }
 
-// Verify checks the PIOP messages and returns the evaluation claims. The
-// proof is valid only if every claim holds for the committed polynomials.
+// Verify checks the PIOP messages. It returns the evaluation claims and the
+// linear constraints on the pad that remain to be verified against the
+// commitments; the proof is valid only if all of them hold.
 //
 // Only NumVars, NbPublic and Digest of idx are used. The transcript is
-// returned so that the caller can continue with the opening proofs.
-func Verify(idx *Index, public []fr.Element, proof *Proof) ([]Claim, *transcript.Transcript, error) {
+// returned so that the caller can continue with the opening proof.
+func Verify(idx *Index, public []fr.Element, proof *Proof) ([]Claim, []cbip.Affine, *transcript.Transcript, error) {
 	if len(public) != idx.NbPublic {
-		return nil, nil, ErrPublicInputs
+		return nil, nil, nil, ErrPublicInputs
 	}
 	tr := start(idx, public)
 	tr.Append("w", proof.WCommit)
 	zw := tr.Challenge("w/ood")
 	tr.AppendElements("w/ood/answer", proof.WOOD)
 
-	// gate identity
-	res, err := sumcheck.VerifyZero(tr, idx.NumVars, gate.Degree, proof.Gate)
-	if err != nil {
-		return nil, nil, fmt.Errorf("gate identity: %w", err)
+	v := &verifierSide{public: public}
+	tape := cbip.NewVerifierTape(PadSize(idx.NumVars))
+	if err := run(tr, tape, idx.NumVars, proof, v); err != nil {
+		return nil, nil, nil, err
 	}
-	r := res.Point
-	vals := make([]fr.Element, 9)
-	copy(vals[:5], proof.GateEvals[:5])
-	vals[5] = publicInputAt(public, r) // computed by the verifier, not claimed
-	copy(vals[6:], proof.GateEvals[5:])
-	if err := res.Check(gate, vals); err != nil {
-		return nil, nil, fmt.Errorf("gate identity: %w", err)
-	}
-	tr.AppendElements("gate/evals", proof.GateEvals[:]...)
-
-	var zero, one fr.Element
-	one.SetOne()
-	column := func(b0, b1 fr.Element) []fr.Element { return append([]fr.Element{b0, b1}, r...) }
-	claims := []Claim{
-		{Oracle: OracleQL, Point: r, Value: proof.GateEvals[0]},
-		{Oracle: OracleQR, Point: r, Value: proof.GateEvals[1]},
-		{Oracle: OracleQM, Point: r, Value: proof.GateEvals[2]},
-		{Oracle: OracleQO, Point: r, Value: proof.GateEvals[3]},
-		{Oracle: OracleQC, Point: r, Value: proof.GateEvals[4]},
-		{Oracle: OracleW, Point: column(zero, zero), Value: proof.GateEvals[5]}, // a(r)
-		{Oracle: OracleW, Point: column(zero, one), Value: proof.GateEvals[6]},  // b(r)
-		{Oracle: OracleW, Point: column(one, zero), Value: proof.GateEvals[7]},  // c(r)
-		{Oracle: OracleW, Value: proof.WOOD, OOD: true, Z: zw},
-	}
-
-	// wiring identity
-	pc, err := permcheck.Verify(tr, idx.NumVars+2, proof.Perm)
-	if err != nil {
-		return nil, nil, fmt.Errorf("wiring identity: %w", err)
-	}
-	for _, c := range pc {
-		o := OracleW
-		if c.Oracle == permcheck.OracleSigma {
-			o = OracleSigma
-		}
-		claims = append(claims, Claim{Oracle: o, Point: c.Point, Value: c.Value})
-	}
-	return claims, tr, nil
+	claims := append(v.claims, Claim{Oracle: OracleW, Value: proof.WOOD, OOD: true, Z: zw})
+	return claims, v.cs.Linear, tr, nil
 }

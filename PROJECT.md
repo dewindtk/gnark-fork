@@ -234,7 +234,7 @@ Sources to obtain/verify (not yet in `resources/`, IDs from memory): [CMS19] ePr
 
 ## Open questions / next steps
 
-**Current work: HyperPlonk + WHIR backend.** Documentation: `docs/hyperplonk/` (README = scope and verification policy, THEORY = claims ledger with paper sections and status, PLAN = decisions and milestones M0–M6). Branch `hyperplonk-whir` (local; nothing is pushed until there is more progress). Scope: implement `backend/hyperplonk` (HyperPlonk PIOP, ePrint 2022/1355, with WHIR, ePrint 2024/1586) and support it with theory checked against the papers. Panurus is out of scope; D8 = vendoring. A. De Caro's `docs/hyperplonk-whir/` on `feature/hyperplonk` is left unchanged and not merged. Next: user confirms open decisions D2 (regime), D3 (wiring identity), D4 (openings), D7 (ρ, k) in `docs/hyperplonk/PLAN.md`; then M0 (read proofs, hand example of one WHIR round). The plonkfri follow-ups below (F1, F4–F10) are parked.
+**Current work: HyperPlonk + WHIR backend.** Documentation: `docs/hyperplonk/` (README = scope and verification policy, THEORY = claims ledger with paper sections and status, PLAN = decisions and milestones M0–M6). Branch `hyperplonk-whir` (pushed, no zero knowledge); branch `hyperplonk-whir-zk2` (local) adds zero knowledge on the optimised code, argued in `docs/hyperplonk/ZK-SECURITY.md`. Scope: implement `backend/hyperplonk` (HyperPlonk PIOP, ePrint 2022/1355, with WHIR, ePrint 2024/1586) and support it with theory checked against the papers. Panurus is out of scope; D8 = vendoring. A. De Caro's `docs/hyperplonk-whir/` on `feature/hyperplonk` is left unchanged and not merged. Next: user confirms open decisions D2 (regime), D3 (wiring identity), D4 (openings), D7 (ρ, k) in `docs/hyperplonk/PLAN.md`; then M0 (read proofs, hand example of one WHIR round). The plonkfri follow-ups below (F1, F4–F10) are parked.
 
 Done: Phase 0–2 (restore, compile, shared circuit suite 30/30); security fix A (86-query FRI, opening/ID binding) — PRs #1–#3 merged.
 
@@ -752,3 +752,10 @@ Measured per-query acceptance of garbage = 1/8 = ρ, i.e. the conjectured regime
 - Not pushed: `hyperplonk-whir-zk` (ZK variant, local only). `feature/hyperplonk` (Angelo's) untouched.
 - Open: theory items in `docs/hyperplonk/THEORY.md` §10, §14; whether to push the ZK branch; no PR opened.
 - Afterwards, by user request: dates removed from `PROJECT.md` and `docs/hyperplonk/` (session-log entries are now undated, in chronological order), and the branch squashed into one commit on top of `master` and force-pushed. `CLAUDE.md` step 3 now asks for undated entries.
+
+### HyperPlonk: zero knowledge on the optimised code
+- User request: implement the zero-knowledge plan and argue the security of each step from the resources. Done on local branch `hyperplonk-whir-zk2` (from `hyperplonk-whir`); not pushed.
+- Stages S1–S3 ported onto the optimised code. Design change against the first ZK version: no extra blinding variable. The column is selected by the last two variables, the pad sits in chosen rows of column 3 and the rest of column 3 is the blinding, so W keeps its natural size.
+- `docs/hyperplonk/ZK-SECURITY.md`: per-step argument with sources (ePrint 2026/2880, 2026/391, 2019/834), our own lemmas A–C and the composition, open points. The rank step that was conditional before is now proven.
+- Measured at 2^16 rows: prove 450 ms (UD) / 417 ms (Johnson), verify 18.8 / 14.5 ms, proof 1059 / 497 KiB; plonkfri 2121 ms / 4.1 ms / 990 KiB in the same run. Tests green incl. race detector and fuzz; a data race in the first version of the concurrent mask (two goroutines reading the random stream) was found by the race detector and fixed.
+- Open: review of our lemmas; verifier time; decision whether this branch replaces `hyperplonk-whir` or stays beside it.

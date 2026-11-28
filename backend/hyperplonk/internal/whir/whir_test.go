@@ -5,6 +5,7 @@ package whir
 
 import (
 	"errors"
+	"math/bits"
 	"testing"
 
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
@@ -93,24 +94,24 @@ func TestFoldLeaf(t *testing.T) {
 
 func TestMerkle(t *testing.T) {
 	ls := leaves(randomTable(6), 2)
-	tree := newMerkleTree(ls)
+	tree := newMerkleTree(ls, nil)
 	root := tree.root()
 	for i := range ls {
-		if !verifyPath(root, len(ls), i, ls[i], tree.path(i)) {
+		if !verifyPath(root, len(ls), i, ls[i], nil, tree.path(i)) {
 			t.Fatalf("leaf %d: honest path rejected", i)
 		}
 	}
 	p := tree.path(3)
-	if verifyPath(root, len(ls), 2, ls[3], p) {
+	if verifyPath(root, len(ls), 2, ls[3], nil, p) {
 		t.Fatal("accepted at another position")
 	}
-	if verifyPath(root, len(ls), 3, ls[4], p) {
+	if verifyPath(root, len(ls), 3, ls[4], nil, p) {
 		t.Fatal("accepted another leaf")
 	}
-	if verifyPath(root, len(ls), 3, ls[3], p[:len(p)-1]) {
+	if verifyPath(root, len(ls), 3, ls[3], nil, p[:len(p)-1]) {
 		t.Fatal("accepted a short path")
 	}
-	if verifyPath(root, len(ls), 3, ls[3][:3], p) {
+	if verifyPath(root, len(ls), 3, ls[3][:3], nil, p) {
 		t.Fatal("accepted a truncated leaf")
 	}
 	// an inner node must not be accepted as a leaf: the two children hashes
@@ -120,7 +121,7 @@ func TestMerkle(t *testing.T) {
 		var a, b fr.Element
 		a.SetBytes(lvl[0][:])
 		b.SetBytes(lvl[1][:])
-		if verifyPath(root, 1, 0, []fr.Element{a, b}, nil) {
+		if verifyPath(root, 1, 0, []fr.Element{a, b}, nil, nil) {
 			t.Fatal("inner node accepted as a leaf")
 		}
 	}
@@ -159,7 +160,8 @@ func TestComplete(t *testing.T) {
 }
 
 func cloneProof(p *Proof) *Proof {
-	q := &Proof{Final: p.Final.Clone()}
+	q := &Proof{Final: p.Final.Clone(), MaskRoot: p.MaskRoot,
+		MaskValues: append([]fr.Element(nil), p.MaskValues...), MaskOOD: append([]fr.Element(nil), p.MaskOOD...)}
 	cp := func(r [][]fr.Element) [][]fr.Element {
 		out := make([][]fr.Element, len(r))
 		for i := range r {
@@ -173,6 +175,7 @@ func cloneProof(p *Proof) *Proof {
 			for t := range qs[i].Leaves {
 				out[i].Leaves = append(out[i].Leaves, append([]fr.Element(nil), qs[i].Leaves[t]...))
 				out[i].Paths = append(out[i].Paths, append([]Digest(nil), qs[i].Paths[t]...))
+				out[i].Salts = append(out[i].Salts, append([]byte(nil), qs[i].Salts[t]...))
 			}
 		}
 		return out
@@ -239,7 +242,7 @@ func TestCheaters(t *testing.T) {
 			word[i].MustSetRandom()
 		}
 		bad := &Committed{tables: []polynomial.MultiLin{table}, codewords: [][]fr.Element{word}}
-		bad.tree = newMerkleTree(leaves(word, p.Rounds[0].Fold))
+		bad.tree = newMerkleTree(leaves(word, p.Rounds[0].Fold), nil)
 		bad.Root = bad.tree.root()
 		if err := verify(bad.Root, claims, open(bad, claims)); err == nil {
 			t.Fatal("accepted")
@@ -389,10 +392,11 @@ func proofSize(p *Proof) int {
 	queries := func(qs []Query) {
 		for _, q := range qs {
 			for t := range q.Leaves {
-				n += 32 * (len(q.Leaves[t]) + len(q.Paths[t]))
+				n += 32*(len(q.Leaves[t])+len(q.Paths[t])) + len(q.Salts[t])
 			}
 		}
 	}
+	n += 32 * (1 + len(p.MaskValues) + len(p.MaskOOD))
 	rounds(p.Initial)
 	for _, r := range p.Rounds {
 		n += 64
@@ -404,15 +408,22 @@ func proofSize(p *Proof) int {
 	return n
 }
 
-// expectedSize is the proof size computed from the parameters alone.
-func expectedSize(p Params) int {
-	n := 0
+// expectedSize is the proof size computed from the parameters alone, for an
+// opening of one unsalted commitment to one polynomial with nbForms forms.
+func expectedSize(p Params, nbForms int) int {
+	n := 32 * (1 + (nbForms + 1) + 1) // mask root, mask values, the polynomial at the mask's out-of-domain point
 	for i, r := range p.Rounds {
 		n += r.Fold * 3 * 32 // sumcheck rounds, 3 values each
 		if i > 0 {
 			n += 64 // root, out-of-domain answer
 		}
-		n += r.Queries * 32 * (1<<r.Fold + r.LogDomain - r.Fold)
+		perTree := 32 * (1<<r.Fold + r.LogDomain - r.Fold)
+		if i == 0 {
+			// the first oracle is spread over the commitment and the salted mask tree
+			n += r.Queries * (2*perTree + SaltSize)
+		} else {
+			n += r.Queries * perTree
+		}
 	}
 	return n + 32<<p.FinalVars
 }
@@ -428,7 +439,7 @@ func TestProofSize(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, want := proofSize(proof), expectedSize(p)
+			got, want := proofSize(proof), expectedSize(p, 1)
 			if got != want {
 				t.Fatalf("m=%d %v: size %d, expected from parameters %d", m, regime, got, want)
 			}
@@ -437,7 +448,7 @@ func TestProofSize(t *testing.T) {
 	}
 	for _, regime := range []Regime{UniqueDecoding, Johnson} {
 		for _, m := range []int{16, 18, 20, 22} {
-			t.Logf("predicted m=%d %-14v: %d KiB", m, regime, expectedSize(mustParams(t, m, regime))/1024)
+			t.Logf("predicted m=%d %-14v: %d KiB", m, regime, expectedSize(mustParams(t, m, regime), 1)/1024)
 		}
 	}
 }
@@ -452,7 +463,7 @@ func TestStatementIsBound(t *testing.T) {
 	values := [][]fr.Element{randomPoint(2), randomPoint(2), randomPoint(2)}
 	ch := func(roots []Digest, points, values [][]fr.Element) fr.Element {
 		tr := transcript.New("test")
-		bindStatement(tr, roots, points, values)
+		bindStatement(tr, roots, Points(points), values)
 		return tr.Challenge("whir/batch")
 	}
 	ref := ch(roots, points, values)
@@ -489,8 +500,8 @@ func TestLeafSizeIsChecked(t *testing.T) {
 	for i := range bad {
 		bad[i] = randomPoint(2)
 	}
-	tree := newMerkleTree(bad)
-	q := []Query{{Leaves: [][]fr.Element{bad[5]}, Paths: [][]Digest{tree.path(5)}}}
+	tree := newMerkleTree(bad, nil)
+	q := []Query{{Leaves: [][]fr.Element{bad[5]}, Paths: [][]Digest{tree.path(5)}, Salts: [][]byte{nil}}}
 	_, _, err := checkQueries(single(tree.root()), r, []int{5}, q, randomPoint(2))
 	if !errors.Is(err, ErrProofShape) {
 		t.Fatalf("got %v", err)
@@ -499,8 +510,8 @@ func TestLeafSizeIsChecked(t *testing.T) {
 	for i := range bad {
 		bad[i] = randomPoint(8)
 	}
-	tree = newMerkleTree(bad)
-	q = []Query{{Leaves: [][]fr.Element{bad[5]}, Paths: [][]Digest{tree.path(5)}}}
+	tree = newMerkleTree(bad, nil)
+	q = []Query{{Leaves: [][]fr.Element{bad[5]}, Paths: [][]Digest{tree.path(5)}, Salts: [][]byte{nil}}}
 	if _, _, err := checkQueries(single(tree.root()), r, []int{5}, q, randomPoint(2)); !errors.Is(err, ErrProofShape) {
 		t.Fatalf("overlong leaf: got %v", err)
 	}
@@ -522,12 +533,12 @@ func TestBatchComplete(t *testing.T) {
 			roots := []Digest{c1.Root, c2.Root, c3.Root}
 			nb := []int{2, 1, 1}
 			points := [][]fr.Element{randomPoint(m), randomPoint(m), randomPoint(m)}
-			values := Evaluations(cs, points)
-			proof, err := OpenBatch(transcript.New("test"), p, cs, points, values)
+			values := Evaluations(cs, Points(points))
+			proof, err := OpenBatch(transcript.New("test"), p, cs, Points(points), values)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := VerifyBatch(transcript.New("test"), p, roots, nb, points, values, proof); err != nil {
+			if err := VerifyBatch(transcript.New("test"), p, roots, nb, make([]bool, len(roots)), Points(points), values, proof); err != nil {
 				t.Fatalf("m=%d %v: honest batched proof rejected: %v", m, regime, err)
 			}
 		}
@@ -543,18 +554,18 @@ func TestBatchCheaters(t *testing.T) {
 	roots := []Digest{c1.Root, c2.Root}
 	nb := []int{2, 1}
 	points := [][]fr.Element{randomPoint(m), randomPoint(m)}
-	values := Evaluations(cs, points)
+	values := Evaluations(cs, Points(points))
 	var one fr.Element
 	one.SetOne()
 	open := func(values [][]fr.Element) *Proof {
-		proof, err := OpenBatch(transcript.New("test"), p, cs, points, values)
+		proof, err := OpenBatch(transcript.New("test"), p, cs, Points(points), values)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return proof
 	}
 	verify := func(roots []Digest, nb []int, values [][]fr.Element, proof *Proof) error {
-		return VerifyBatch(transcript.New("test"), p, roots, nb, points, values, proof)
+		return VerifyBatch(transcript.New("test"), p, roots, nb, make([]bool, len(roots)), Points(points), values, proof)
 	}
 	honest := open(values)
 	if err := verify(roots, nb, values, honest); err != nil {
@@ -616,7 +627,7 @@ func TestBatchCheaters(t *testing.T) {
 	t.Run("values of another polynomial than the committed one", func(t *testing.T) {
 		c2b, _ := Commit(p, randomTable(m))
 		csB := []*Committed{c1, c2b}
-		proof, err := OpenBatch(transcript.New("test"), p, csB, points, values)
+		proof, err := OpenBatch(transcript.New("test"), p, csB, Points(points), values)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -624,4 +635,301 @@ func TestBatchCheaters(t *testing.T) {
 			t.Fatalf("got %v", err)
 		}
 	})
+}
+
+// General linear forms: a combination of table entries and point
+// evaluations, as used for the constraints on the committed pad.
+func TestLinearForms(t *testing.T) {
+	const m = 8
+	p := mustParams(t, m, UniqueDecoding)
+	t1, t2 := randomTable(m), randomTable(m)
+	c, _ := Commit(p, t1, t2)
+	cs := []*Committed{c}
+	var two, three fr.Element
+	two.SetUint64(2)
+	three.SetUint64(3)
+	pt := randomPoint(m)
+	forms := []Form{
+		At(randomPoint(m)),
+		{{Coef: two, Index: 5, AtIndex: true}, {Coef: three, Index: 200, AtIndex: true}, {Coef: two, Point: pt}},
+		{{Coef: three, Index: 255, AtIndex: true}},
+	}
+	values := Evaluations(cs, forms)
+	// the second form by its definition
+	var want, x fr.Element
+	want.Mul(&two, &t1[5])
+	x.Mul(&three, &t1[200])
+	want.Add(&want, &x)
+	x = t1.Evaluate(pt, nil)
+	x.Mul(&x, &two)
+	want.Add(&want, &x)
+	if !want.Equal(&values[0][1]) {
+		t.Fatal("form value differs from its definition")
+	}
+	proof, err := OpenBatch(transcript.New("test"), p, cs, forms, values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots, nb := []Digest{c.Root}, []int{2}
+	if err := VerifyBatch(transcript.New("test"), p, roots, nb, []bool{false}, forms, values, proof); err != nil {
+		t.Fatalf("honest proof rejected: %v", err)
+	}
+	// a false value for the form
+	var one fr.Element
+	one.SetOne()
+	bad := [][]fr.Element{append([]fr.Element(nil), values[0]...), values[1]}
+	bad[0][1].Add(&bad[0][1], &one)
+	proof2, _ := OpenBatch(transcript.New("test"), p, cs, forms, bad)
+	if err := VerifyBatch(transcript.New("test"), p, roots, nb, []bool{false}, forms, bad, proof2); err == nil {
+		t.Fatal("false form value accepted")
+	}
+	// the proof is bound to the form: another coefficient, same values
+	other := []Form{forms[0], append(Form(nil), forms[1]...), forms[2]}
+	other[1][0].Coef = three
+	if err := VerifyBatch(transcript.New("test"), p, roots, nb, []bool{false}, other, values, proof); err == nil {
+		t.Fatal("proof accepted for another form")
+	}
+	// and to the index of a term
+	other[1][0] = Term{Coef: two, Index: 6, AtIndex: true}
+	if err := VerifyBatch(transcript.New("test"), p, roots, nb, []bool{false}, other, values, proof); err == nil {
+		t.Fatal("proof accepted for another index")
+	}
+}
+
+// A salted leaf opens only with its salt, and a commitment made with salts
+// differs from one made without.
+func TestSaltedLeaves(t *testing.T) {
+	const m = 6
+	p := mustParams(t, m, UniqueDecoding)
+	table := randomTable(m)
+	c1, err := CommitSalted(p, table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c2, _ := CommitSalted(p, table)
+	c0, _ := Commit(p, table)
+	if c1.Root == c2.Root || c1.Root == c0.Root {
+		t.Fatal("salted commitments to the same table should differ from each other and from the unsalted one")
+	}
+	k := p.Rounds[0].Fold
+	leaf := c1.leaf(k, 3)
+	nb := p.Rounds[0].Leaves()
+	if !verifyPath(c1.Root, nb, 3, leaf, c1.salts[3], c1.tree.path(3)) {
+		t.Fatal("honest salted opening rejected")
+	}
+	if verifyPath(c1.Root, nb, 3, leaf, nil, c1.tree.path(3)) {
+		t.Fatal("opened without the salt")
+	}
+	if verifyPath(c1.Root, nb, 3, leaf, c1.salts[4], c1.tree.path(3)) {
+		t.Fatal("opened with another salt")
+	}
+	// end to end: a salted commitment opens under VerifyBatch only when declared salted
+	claims := claimsFor(table, m, 2)
+	points, values := splitClaims(claims)
+	proof, err := OpenBatch(transcript.New("test"), p, []*Committed{c1}, Points(points), [][]fr.Element{values})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok := VerifyBatch(transcript.New("test"), p, []Digest{c1.Root}, []int{1}, []bool{true}, Points(points), [][]fr.Element{values}, proof)
+	if ok != nil {
+		t.Fatalf("honest salted opening rejected: %v", ok)
+	}
+	if VerifyBatch(transcript.New("test"), p, []Digest{c1.Root}, []int{1}, []bool{false}, Points(points), [][]fr.Element{values}, proof) == nil {
+		t.Fatal("salted commitment accepted as unsalted")
+	}
+	// the encoding is strict: a salt of the wrong length is a malformed
+	// proof, before any hash is computed
+	q := cloneProof(proof)
+	qs := q.FinalQueries
+	if len(q.Rounds) > 0 {
+		qs = q.Rounds[0].Queries
+	}
+	qs[0].Salts[0] = qs[0].Salts[0][:SaltSize-1]
+	err = VerifyBatch(transcript.New("test"), p, []Digest{c1.Root}, []int{1}, []bool{true}, Points(points), [][]fr.Element{values}, q)
+	if !errors.Is(err, ErrProofShape) {
+		t.Fatalf("short salt: got %v", err)
+	}
+}
+
+// The opening depends on the committed polynomials only through the masked
+// combination h = Σ γ^j·f_j + γ^s·M, apart from the opened first-iteration
+// leaves. Two different polynomials f, f' whose difference is compensated in
+// the mask (M' = M + γ^(j−s)·(f − f')) give the same h; with the same
+// challenges every later message must be identical. Since M is uniform, so
+// is h, whatever f is (ePrint 2026/391, Construction 7.2 and Lemma 7.3).
+func TestOpeningDependsOnlyOnTheMaskedCombination(t *testing.T) {
+	const m = 9
+	p := mustParams(t, m, UniqueDecoding)
+	f1, f2, mask := randomTable(m), randomTable(m), randomTable(m)
+	challenges := randomPoint(8192)
+	gamma := challenges[1] // challenge 0 is the mask's out-of-domain point, 1 the batching challenge
+
+	// same point and same value claims for both: adjust the claimed values
+	pt := randomPoint(m)
+	run := func(f, msk polynomial.MultiLin) *Proof {
+		c, _ := Commit(p, f)
+		proof, err := openWithMask(&fixedChallenger{seq: challenges}, p, []*Committed{c}, []Form{At(pt)}, [][]fr.Element{{f.Evaluate(pt, nil)}}, msk)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return proof
+	}
+	// h = f + γ·M, so M' = M + (f1 − f2)/γ
+	var gInv, d fr.Element
+	gInv.Inverse(&gamma)
+	mask2 := make(polynomial.MultiLin, len(mask))
+	for i := range mask {
+		d.Sub(&f1[i], &f2[i]).Mul(&d, &gInv)
+		mask2[i].Add(&mask[i], &d)
+	}
+	a, b := run(f1, mask), run(f2, mask2)
+
+	same := func(x, y [][]fr.Element) bool {
+		for i := range x {
+			for j := range x[i] {
+				if !x[i][j].Equal(&y[i][j]) {
+					return false
+				}
+			}
+		}
+		return len(x) == len(y)
+	}
+	if !same(a.Initial, b.Initial) || !same([][]fr.Element{a.Final}, [][]fr.Element{b.Final}) || len(a.Rounds) == 0 {
+		t.Fatal("initial sumcheck or final polynomial differ although h is the same")
+	}
+	for i := range a.Rounds {
+		if a.Rounds[i].Root != b.Rounds[i].Root || !a.Rounds[i].OOD.Equal(&b.Rounds[i].OOD) || !same(a.Rounds[i].Sumcheck, b.Rounds[i].Sumcheck) {
+			t.Fatalf("iteration %d differs although h is the same", i+1)
+		}
+	}
+	// control: with the same mask the two proofs differ
+	c := run(f2, mask)
+	if same(a.Initial, c.Initial) {
+		t.Fatal("control: different h should give different messages")
+	}
+}
+
+type fixedChallenger struct {
+	seq []fr.Element
+	i   int
+}
+
+func (f *fixedChallenger) Append(string, []byte)                {}
+func (f *fixedChallenger) AppendElements(string, ...fr.Element) {}
+func (f *fixedChallenger) Challenge(string) fr.Element          { f.i++; return f.seq[f.i-1] }
+
+// Zero-knowledge encoding (ePrint 2026/391, Def. 3.16 and Prop. 3.19) in the
+// form the backend uses it. The table has 4n entries, entry 4·i + j being
+// row i of column j. The entries of column 3 whose row has bit reversal ≥ p
+// are uniform ("blinded entries"); all other entries are arbitrary. Claim:
+// everything an opening reveals of the word — the codeword values in the
+// opened leaves and its values at a few further points — has full rank on
+// the blinded entries, hence is uniform, as long as there are at least as
+// many blinded entries as revealed values.
+//
+// Control: the same number of uniform entries in the block selected by the
+// first two variables does not hide the codeword (the values in one leaf are
+// then linearly dependent on them).
+func TestBlindedWordStaysHidden(t *testing.T) {
+	const m, pad = 11, 64
+	n := 1 << (m - 2)
+	p, err := NewParams(m, 3, 4, 20, UniqueDecoding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	table := randomTable(m)
+	c, _ := CommitSalted(p, table)
+	forms := Points([][]fr.Element{randomPoint(m), randomPoint(m)})
+	values := Evaluations([]*Committed{c}, forms)
+	proof, err := OpenBatch(transcript.New("test"), p, []*Committed{c}, forms, values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rev, err := Reveal(transcript.New("test"), p, []Digest{c.Root}, []int{1}, []bool{true}, forms, values, proof)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var points [][]fr.Element
+	seen := map[int]bool{}
+	for _, leaf := range rev.Leaves {
+		if seen[leaf] {
+			continue // the same leaf opened twice reveals nothing new
+		}
+		seen[leaf] = true
+		for _, x := range LeafPoints(p, leaf) {
+			points = append(points, pow(x, m))
+		}
+	}
+	nbCodeword := len(points)
+	points = append(points, rev.MaskPoint, forms[0][0].Point, forms[1][0].Point)
+
+	var blinded, firstVars []int
+	for i := range n {
+		if rev := int(bits.Reverse64(uint64(i)) >> (64 - (m - 2))); rev >= pad {
+			blinded = append(blinded, 4*i+3)
+			firstVars = append(firstVars, 3*n+i)
+		}
+	}
+	if len(points) > len(blinded) {
+		t.Fatalf("test setup: %d revealed values, %d blinded entries", len(points), len(blinded))
+	}
+	rankOn := func(cols []int) int {
+		mat := make([][]fr.Element, len(points))
+		for i, pt := range points {
+			row := make(polynomial.MultiLin, 1<<m)
+			row[0].SetOne()
+			row.Eq(pt)
+			mat[i] = make([]fr.Element, len(cols))
+			for j, c := range cols {
+				mat[i][j] = row[c]
+			}
+		}
+		return matrixRank(mat)
+	}
+	if got := rankOn(blinded); got != len(points) {
+		t.Fatalf("rank %d for %d revealed values", got, len(points))
+	}
+	control := rankOn(firstVars)
+	if control >= len(points) {
+		t.Fatal("control: uniform entries selected by the first two variables should not hide the codeword")
+	}
+	t.Logf("%d distinct leaves (%d codeword values) + 3 evaluations: rank %d of %d on %d blinded entries; control (first variables): rank %d",
+		len(seen), nbCodeword, len(points), len(points), len(blinded), control)
+}
+
+func matrixRank(m [][]fr.Element) int {
+	rows := make([][]fr.Element, len(m))
+	for i := range m {
+		rows[i] = append([]fr.Element(nil), m[i]...)
+	}
+	r := 0
+	for col := 0; r < len(rows) && col < len(rows[0]); col++ {
+		piv := -1
+		for i := r; i < len(rows); i++ {
+			if !rows[i][col].IsZero() {
+				piv = i
+				break
+			}
+		}
+		if piv < 0 {
+			continue
+		}
+		rows[r], rows[piv] = rows[piv], rows[r]
+		var inv fr.Element
+		inv.Inverse(&rows[r][col])
+		for i := r + 1; i < len(rows); i++ {
+			if rows[i][col].IsZero() {
+				continue
+			}
+			var f, t fr.Element
+			f.Mul(&rows[i][col], &inv)
+			for j := col; j < len(rows[0]); j++ {
+				t.Mul(&f, &rows[r][j])
+				rows[i][j].Sub(&rows[i][j], &t)
+			}
+		}
+		r++
+	}
+	return r
 }

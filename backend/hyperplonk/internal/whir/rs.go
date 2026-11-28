@@ -43,6 +43,17 @@ func pow(z fr.Element, m int) []fr.Element {
 	return p
 }
 
+// LeafPoints returns the 2^k points of the domain of a first-iteration
+// oracle whose values form leaf i.
+func LeafPoints(p Params, i int) []fr.Element {
+	r := p.Rounds[0]
+	out := make([]fr.Element, 1<<r.Fold)
+	for j := range out {
+		out[j] = domainElement(r.LogDomain, i+j*r.Leaves())
+	}
+	return out
+}
+
 // domainElement returns ω^i for the generator ω of the subgroup of order
 // 2^logDomain.
 func domainElement(logDomain int, i int) fr.Element {
