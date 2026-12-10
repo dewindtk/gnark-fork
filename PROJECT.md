@@ -759,3 +759,10 @@ Measured per-query acceptance of garbage = 1/8 = ρ, i.e. the conjectured regime
 - `docs/hyperplonk/ZK-SECURITY.md`: per-step argument with sources (ePrint 2026/2880, 2026/391, 2019/834), our own lemmas A–C and the composition, open points. The rank step that was conditional before is now proven.
 - Measured at 2^16 rows: prove 450 ms (UD) / 417 ms (Johnson), verify 18.8 / 14.5 ms, proof 1059 / 497 KiB; plonkfri 2121 ms / 4.1 ms / 990 KiB in the same run. Tests green incl. race detector and fuzz; a data race in the first version of the concurrent mask (two goroutines reading the random stream) was found by the race detector and fixed.
 - Open: review of our lemmas; verifier time; decision whether this branch replaces `hyperplonk-whir` or stays beside it.
+
+- Explanation session, no code change: history of PLONK → KZG → FRI → HyperPlonk → WHIR, from the papers in `resources/` (2019/953, TR17-134, 2019/1400, 2020/654, 2022/1355, 2023/1705, 2024/390, 2024/1586, 2026/1367). Corrected two points: the FFT converts between coefficients and evaluations on a domain (not zeros); multilinear removes the FFT from the PIOP, but a Reed–Solomon PCS such as WHIR still runs one encoding NTT per commitment. The KZG paper (KZG10) is not in `resources/`.
+
+### HyperPlonk ZK: Panurus integration and verifier speed-ups
+- Integrated into the Panurus fork (`dewindtk/panurus-fork`) as proof system `hyperplonk` (merged to its main), plus `hyperplonk-nozk` from `a481a258` for comparison (local branch there, not pushed).
+- Verifier time addressed (uncommitted here, transcript and proofs unchanged): `cbip.VerifyRounds` updates the claim in place, `cbip.Combination` replaces per-term Affine allocations, `whir` caches generators and their inverses (no inversion in `foldLeaf`). Verify at 2^16 rows 19.0 → 6.1 ms, 67 → 8.9 MB.
+- Open: commit here; push of the Panurus branches.
