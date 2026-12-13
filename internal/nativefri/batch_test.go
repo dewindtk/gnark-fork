@@ -295,7 +295,7 @@ func TestPairProofMatchesTree(t *testing.T) {
 	for i := range leaves {
 		leaves[i] = []byte{byte(i), 0xAB}
 	}
-	tree := newMerkleTree(h, leaves)
+	tree := newMerkleTree(sha256.New, leaves)
 	for p := 0; p < 8; p++ {
 		if !verifyPair(h, tree.root(), tree.pairProof(p), p, 16) {
 			t.Fatalf("pair %d: valid opening rejected", p)
