@@ -49,7 +49,7 @@ func TestJointRank(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			forms, _, err := statement(claims, linear, tr.Challenge("constraints"), f.vk.NumVars)
+			forms, _, err := statement(claims, linear, tr.Challenge("constraints"), f.vk.NumVars, false)
 			if err != nil {
 				t.Fatal(err)
 			}
