@@ -58,8 +58,8 @@ import (
 
 // Fixed parameters (docs/hyperplonk/PLAN.md, D1, D7).
 const (
-	logInvRate   = 3   // ρ = 1/8
-	folding      = 4   // k
+	logInvRate   = 2   // ρ = 1/4 (D7: measured best trade-off, PLAN.md)
+	folding      = 3   // k
 	securityBits = 128 // every round-by-round error ≤ 2^−128
 )
 

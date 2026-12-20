@@ -18,7 +18,7 @@ Taken:
 | D5 | Non-zero-knowledge first. ZK is a later phase (Q5). | The ZK composition is not covered by one paper; soundness must be settled first. |
 | D3 | Wiring identity: HyperPlonk's own permutation check (H7–H9). LogUp (G1–G3) is a later optimisation, to be measured against it. | User. Thm 3.6 states the soundness for exactly this use; a LogUp permutation argument would need a bound we derive ourselves. |
 | D2 | WHIR regime: δ is a parameter; unique decoding (W6) for the first complete version, Johnson (A1/A2) as a second parameter set; both sizes reported. | User. UD is proven inside the WHIR paper; Johnson rests on preprints. |
-| D7 | Rate ρ = 1/8, folding parameter k = 4; revisit after the first measurements. | User. Same rate as plonkfri; k as in WHIR §6.2. |
+| D7 | Rate ρ = 1/4, folding parameter k = 3 (was ρ = 1/8, k = 4). Query counts follow from the rate so that every error term stays ≤ 2^−128. | User, after measurement (PROJECT.md, rate sweep): at 2^14 rows, UD, ZK, prove −25 %, proof 890 vs 1001 KiB, verify unchanged (5.2 vs 5.1 ms); 719 queries instead of 544. |
 | D4 | Openings: one batched WHIR test for all polynomials (Construction 7.4), after a first version with one test per polynomial. | User. It is the form Thm 7.5 covers, and it cut the proof 3.4× (measured). |
 | D6 | Plain gates only (q_L, q_R, q_M, q_O, q_C + copy constraints), as in plonkfri v1. No custom gates, lookups or BSB22 commitments. | Keeps the PIOP equal to H11/H12 with d = 3. |
 

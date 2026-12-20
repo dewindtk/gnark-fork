@@ -766,3 +766,70 @@ Measured per-query acceptance of garbage = 1/8 = ρ, i.e. the conjectured regime
 - Integrated into the Panurus fork (`dewindtk/panurus-fork`) as proof system `hyperplonk` (merged to its main), plus `hyperplonk-nozk` from `a481a258` for comparison (local branch there, not pushed).
 - Verifier time addressed (uncommitted here, transcript and proofs unchanged): `cbip.VerifyRounds` updates the claim in place, `cbip.Combination` replaces per-term Affine allocations, `whir` caches generators and their inverses (no inversion in `foldLeaf`). Verify at 2^16 rows 19.0 → 6.1 ms, 67 → 8.9 MB.
 - Open: commit here; push of the Panurus branches.
+
+### Thesis: chapter plan proposed
+- User started the Master's thesis write-up (LaTeX; ETHZ, carried out at IBM; "A4 split vertically in half", read as two-column, to confirm). Focus: PLONK + FRI and HyperPlonk + WHIR; history and state of research, the path to both protocols, then the implementation.
+- Proposed eight chapters: Introduction; Preliminaries; History of proof systems; Hash-based PCS (FRI → DEEP-FRI → STIR → WHIR); PLONK + FRI (incl. fixes A–C); HyperPlonk + WHIR (incl. GKR wiring, batching, ZK); Evaluation; Discussion and conclusion. Awaiting the user's feedback on order, scope and template before any LaTeX.
+- Open: template (ETH official vs IBM); where the ZK variant goes (main text or appendix); whether the lattice survey becomes a section; historical sources not in `resources/` to obtain.
+
+### Thesis: LaTeX skeleton
+- User decisions: ETH template, A4 in two columns (first built single-column by mistake, corrected); HyperPlonk zero knowledge in the main text (Ch. 6); classical sources for Ch. 3 to be handled later. Chapter order kept as proposed (history before FRI→WHIR).
+- ETH and D-INFK publish no LaTeX thesis template (only Word/InDesign and the declaration of originality). Built `thesis/eththesis.cls` on KOMA `scrbook` in ETH corporate design: logo drawn in TikZ from ethz.ch's SVG, ETH Blue headings, `\plan{}` boxes for planned content (hidden by class option `final`). The official declaration form is appended as a placeholder, to be replaced by the signed version.
+- `thesis/`: `main.tex`, eight chapter skeletons, two appendices, `bib/references.bib` with the 33 papers in `resources/` (ePrint/ECCC entries, authors checked against the PDFs, venues not yet added). Build: `make` (tectonic) → 32-page draft; `make final` hides the plans.
+- Moved out of this repository by user request: the thesis lives in its own local git repository at `~/Desktop/Master's Thesis IBM/thesis` (not pushed). The `thesis/` paths above refer to that folder. Bibliography `file` fields point to `gnark-fork/resources/`.
+- Open: supervisors' names on the title page; classical sources for Ch. 3.
+
+### Thesis: start with the preliminaries
+- User: start small, do not plan far ahead. `main.tex` now contains only the preliminaries chapter (notation, univariate and multilinear polynomials, Reed–Solomon codes, proof systems, ROM/Fiat–Shamir, IOPs, PCS, sumcheck) with plan boxes; other chapters and appendices taken out of the build (files kept). Bibliography lists only cited works. Delivered as a single self-contained file for Overleaf.
+
+### Thesis: title and preliminaries written
+- Title (user's choice): "Replacing KZG: Hash-Based Post-Quantum Zero-Knowledge Proofs in gnark"; later changed by the user to "Replacing KZG: Hash-Based Post-Quantum Zero-Knowledge Proof Systems in gnark".
+- Preliminaries chapter written as the base for later chapters: notation; univariate domains, vanishing polynomial, Lagrange basis, BN254 2-adicity, Schwartz–Zippel; multilinear extension, eq, univariate↔multilinear (WHIR's pow map); Reed–Solomon codes, distance, unique decoding and Johnson bound; proofs/arguments, knowledge soundness, HVZK, SNARKs and setups; ROM, Fiat–Shamir (strong FS), round-by-round soundness, QROM; IOPs, IOPPs, polynomial IOPs, BCS; PCS syntax, KZG, hash-based commitments; sumcheck and zerocheck. Each statement cited with section/lemma numbers checked in the PDFs (Thaler, WHIR, BCS16, 2018/1004, 2023/1071, HyperPlonk).
+- Bibliography: KZG10 and Shor97 added from memory (not in `resources/`; to verify).
+
+### Thesis: simple v1 of all chapters
+- User asked for a simple v1 of the content. Chapters 1, 3–8 written as short drafts around the preliminaries (33 pages two-column): introduction with RQs and contributions; history (classical sources as grey `[KEY?]` placeholders via `\citeneeded`); FRI → DEEP → STIR/WHIR and parameter regimes; PLONK+FRI restore and fixes A–C; HyperPlonk PIOP, GKR wiring, batched WHIR, four-layer soundness, ZK mechanisms; evaluation (2^16 table from ZK-SECURITY §5, non-ZK numbers from PLAN §6); conclusion. Appendix B (proofs) left as a plan box.
+- All figures and claims taken from PROJECT.md, docs/hyperplonk/{PLAN,THEORY,ZK-SECURITY}.md; nothing new measured.
+- Continued: Appendix B written (round-by-round state function of the post-S0 PIOP from THEORY §12; ZK lemmas A–C and composition from ZK-SECURITY), table over 2^12/2^14/2^16 in Ch. 7 (PLAN §6, non-ZK HyperPlonk), abstract written. Ch. 6 PIOP error corrected to the post-S0 budget (≈ 2^(μ+3)/|F|; the earlier text quoted the §9 budget with ṽ). 33 pages. Remaining placeholders: classical sources (Ch. 3), acknowledgements, Appendix A file (not in build), KZG10/Shor97 to verify.
+
+### Thesis: single column, simplified
+- User: switch back to single column; keep the text simple for now, without intricate detail and equations. Class back to 11 pt single column. Preliminaries, Ch. 4–6 and Appendix B rewritten in plain language: no displayed equations, no lemma/theorem environments; ideas in words with citations. Appendix B renamed "Security Arguments" and reduced to an outline (detail stays in docs/hyperplonk/THEORY.md §12 and ZK-SECURITY.md). 31 pages.
+
+### HyperPlonk: zero-knowledge switch
+- `bn254.Setup(spr, regime, WithoutZeroKnowledge())` on the optimised code (commit `da841336`, on `master`): plain cbip tape (no pad, messages in clear, products checked directly, no linearization), no random rows, unsalted W, WHIR opening without mask (`OpenBatchPlain`/`VerifyBatchPlain`). Flag carried in bit 8 of the regime field of the key encoding and digest; ZK keys and proofs unchanged (byte-identical, checked).
+- Cost of ZK at 2^14 rows (UD / Johnson): prove +22 ms (≈ +26 %), +40 MB; verify +1.0 ms (UD 3.04 → 4.08, J 1.34 → 2.28); proof +163 KiB (UD 838 → 1001) / +95 KiB (J 375 → 470).
+- Ported to Panurus (branch `feat/zkatsnark-hyperplonk-zk-switch`, uncommitted): `hyperplonk-nozk` now uses the switch instead of the old copied code; each backend rejects the other's keys. Transfer validation 9.7 ms / 24.9 MB (ZK) vs 8.0 ms / 19.3 MB (no ZK). Parallel validator test (11 workers, 60 s): groth16 1286/s, plonk 340/s, plonkfri 140/s, hyperplonk 268/s, hyperplonk-nozk 398/s. Transfer-service test (generation) is fixed to groth16/BLS12-381: 6.2/s.
+- CPU profiles at 2^14 rows: proving is dominated by FFT (plonkfri 38 %, HyperPlonk 54 %), verifying by Merkle hashing (57 % / 35 %). Summary of all numbers in `~/Desktop/benchmarks.md`.
+
+### Plan (team to-do, agreed)
+- Angelo: branch the NEON code and benchmark it.
+- Kai: push the ZK switch (done in gnark-fork; Panurus port pending commit/push) and re-run the Panurus-specific benchmarks (parallel validator done; transfer-service test needs a `-proof_system` flag to cover the transparent systems).
+- If the gap to Angelo's version is large: optimise this version further until a ceiling is reached and understood.
+- Inspect the FFT parts in WHIR (questionable).
+  - Inspected: every WHIR commitment encodes one table with a zero-padded FFT on the full domain. Measured per encode (11 cores): round 0 (2^16 coefficients into 2^19 points) 21.5 ms, done twice with ZK (W and mask); rounds 1–3 (2^12→2^18, 2^8→2^17, 2^4→2^16) 10.7 + 5.0 + 1.9 ms. Encoding is ≈ 61 ms of the 107 ms ZK prove, ≈ 39 of 87 ms without ZK.
+  - The waste is zero padding: the domain halves per round while the variables drop by k = 4, so round 3 encodes 16 coefficients into 65 536 points. A coset encoding (N/n FFTs of size n, no bit reversals) was checked equal to `encode` and measured 6.5 ms (−39 %) and 2.3 ms (−54 %) for rounds 1–2; the naive prototype was slower for round 0 (only 8 cosets) and round 3 (4096 tiny tasks). Estimated gain if done well: ≈ 15 % of prove time. Not implemented (needs go-ahead).
+- Tweak field size, code rate, query rate and hash function (e.g. SHA-3).
+  - Measured (2^14 rows, ZK, scratch worktree, nothing committed). Hash (Merkle only): SHA3-256 and BLAKE2s are slower than SHA-256 on arm64 (verify UD 4.9 → 6.8 / 7.1 ms; prove +3–8 %); keep SHA-256.
+  - Rate/folding sweep (2^14 rows, UD, ZK; queries follow from the rate so every error term stays ≤ 2^−128; worst term 2^−128.1 in each row):
+
+    | ρ, k | Queries | Prove | Verify | Proof |
+    |---|---|---|---|---|
+    | 1/16, 4 | 529 | 194 ms | 5.0 ms | 969 KiB |
+    | 1/8, 4 (old default) | 544 | 133 ms | 5.1 ms | 1001 KiB |
+    | 1/8, 3 | 677 | 130 ms | 5.1 ms | 822 KiB |
+    | **1/4, 3 (new default)** | 719 | 100 ms | 5.2 ms | 890 KiB |
+    | 1/4, 4 | 581 | 102 ms | 5.4 ms | 1110 KiB |
+    | 1/2, 3 | 857 | 91 ms | 6.3 ms | 1188 KiB |
+    | 1/2, 4 | 709 | 82 ms | 6.7 ms | 1545 KiB |
+    | 1/2, 5 | 572 | 78 ms | 7.7 ms | 2298 KiB |
+
+    Johnson: 1/8, 4 → 116 ms / 2.7 ms / 470 KiB; 1/4, 3 → 99 ms / 3.2 ms / 515 KiB; 1/4, 4 → 91 ms / 3.3 ms / 660 KiB.
+  - Decision (user): ρ = 1/4, k = 3 is the default (branch `perf/hyperplonk-rate-1-4`, PLAN.md D7). It is the only setting no worse than the old one on all three axes: prove −25 %, proof −11 %, verify +2 %. ρ = 1/2 proves ≈ 10 % faster still, but verify +20–50 % and proof +19–130 %; the validator verifies every transaction, so verify time and proof size weigh more. Security: same 128-bit proven bound (WHIR Thm 5.2, UD); a higher rate only costs more queries.
+  - Field: one FFT of 2^19 takes 13.1 ms in BN254 fr, 2.6 ms Goldilocks, 1.6 ms BabyBear, 1.8 ms KoalaBear (5–8× faster); a multiply is ≈ 3× faster. Needs the circuits off BN254 and an extension field for challenges, so it is a redesign, not a tweak.
+- Present these arguments.
+
+Ideas noted for the FFT cost (≈ 55 % of HyperPlonk proving):
+1. Stay on WHIR + BN254: commit the mask ahead of time in an idle-time pool (each mask used once; removes the mask commit from online latency); higher rate (ρ = 1/4) to roughly halve FFT and Merkle work at the price of more queries, best combined with the Johnson regime.
+2. WHIR over a small field (BabyBear / KoalaBear / Goldilocks with an extension field for 128-bit challenges): much cheaper multiplications and SIMD, but the spend/output circuits would have to leave BN254 fr.
+3. Replace WHIR by an FFT-free multilinear PCS: linear-time-code schemes (Brakedown, BaseFold with foldable/expander codes; larger proofs or slower verification) or curve-based ones (KZG needs an SRS and is not PQ; Hyrax/Dory use MSMs and other trade-offs).
+- Our own earlier measurements against idea 1: committing the mask ahead of time saves about 12 ms of prove latency (≈ 11 %, no CPU saved), not ~25 %; UD with ρ = 1/4, k = 3 measured prove −15 % and proof −11 % (891 vs 1001 KiB). The higher rate needs more queries per round, but the proof still came out smaller.
