@@ -321,3 +321,63 @@ func TestLinearizationValueCannotBeChosen(t *testing.T) {
 		t.Fatal("both constraints hold for a false product")
 	}
 }
+
+// TestProveRoundsEq checks that keeping the eq factor out of the tables gives
+// the same masked messages and challenges as ProveRounds with an eq table,
+// also when a coordinate of τ is 1 (t(0) is then computed directly).
+func TestProveRoundsEq(t *testing.T) {
+	g := sumcheck.Gate{Degree: 3, Eval: func(v []fr.Element) fr.Element {
+		var a, b fr.Element
+		a.Mul(&v[0], &v[1]).Mul(&a, &v[2])
+		b.Mul(&v[1], &v[2])
+		return *a.Add(&a, &b)
+	}}
+	withEq := sumcheck.Gate{Degree: 4, Eval: func(v []fr.Element) fr.Element {
+		r := g.Eval(v[:3])
+		return *r.Mul(&r, &v[3])
+	}}
+	for _, k := range []int{0, 1, 5, 11} {
+		for _, tauOne := range []int{-1, 0, k / 2} {
+			if tauOne >= k {
+				continue
+			}
+			tables := make([]polynomial.MultiLin, 3)
+			for j := range tables {
+				tables[j] = make(polynomial.MultiLin, 1<<k)
+				for b := range tables[j] {
+					tables[j][b].MustSetRandom()
+				}
+			}
+			tau := make([]fr.Element, k)
+			for i := range tau {
+				tau[i].MustSetRandom()
+			}
+			if tauOne >= 0 {
+				tau[tauOne].SetOne()
+			}
+			eq := sumcheck.EqTable(tau)
+			var claim, v fr.Element
+			for b := range eq {
+				v = withEq.Eval([]fr.Element{tables[0][b], tables[1][b], tables[2][b], eq[b]})
+				claim.Add(&claim, &v)
+			}
+			pad := make([]fr.Element, 4*k+1)
+			for i := range pad {
+				pad[i].MustSetRandom()
+			}
+			old := append(clone(tables), eq)
+			r1, p1 := ProveRounds(transcript.New("t"), NewProverTape(pad), old, withEq, k)
+			r2, p2 := ProveRoundsEq(transcript.New("t"), NewProverTape(pad), clone(tables), g, tau, claim, k)
+			for i := range r1 {
+				if !p1[i].Equal(&p2[i]) {
+					t.Fatalf("k=%d τ1=%d: challenge %d differs", k, tauOne, i)
+				}
+				for j := range r1[i] {
+					if !r1[i][j].Equal(&r2[i][j]) {
+						t.Fatalf("k=%d τ1=%d: round %d value %d differs", k, tauOne, i, j)
+					}
+				}
+			}
+		}
+	}
+}
