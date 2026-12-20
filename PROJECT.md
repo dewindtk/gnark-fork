@@ -805,6 +805,26 @@ Measured per-query acceptance of garbage = 1/8 = ρ, i.e. the conjectured regime
 - Angelo: branch the NEON code and benchmark it.
 - Kai: push the ZK switch (done in gnark-fork; Panurus port pending commit/push) and re-run the Panurus-specific benchmarks (parallel validator done; transfer-service test needs a `-proof_system` flag to cover the transparent systems).
 - If the gap to Angelo's version is large: optimise this version further until a ceiling is reached and understood.
+  - Gap measured (Panurus, 2^14 rows, UD, ZK, both at ρ = 1/4, k = 3, GPU off): prove 92 vs 28 ms, verify 4.2 vs 1.6 ms. With all assembly off (`-tags purego`) 122 vs 75 ms and 10.4 vs 5.4 ms, so roughly half of the prover gap is algorithmic and half his own NEON kernels.
+  - Our prover's wall time: PIOP ≈ 31 ms (grand-product layers 20, gate zerocheck 8), WHIR opening ≈ 29 ms, W commit 11–17 ms. His algorithmic wins: query constraints of the WHIR rounds summed through one FFT instead of one eq table per query (`addPowEqsFFT`); Gruen's eq-factoring in the PIOP sumchecks; a persistent worker pool; encode fused with leaf hashing over pruned cosets. Verifier: half the multiplications in folding, power tables for domain points, 2-way hardware SHA-256, cache of the upper Merkle levels, no allocations.
+  - Potential savings from Angelo's branch (2^14 rows, UD, ZK, ρ = 1/4, k = 3; our prove 92 ms, verify 4.2 ms on Panurus). Estimates come from CPU profiles and the purego runs, not from applying each change alone; they overlap.
+
+    | # | Change (prover) | What it does | Est. saving | Status |
+    |---|---|---|---|---|
+    | 1 | NEON assembly (FFT radix-4 with lazy reduction, vector kernels) | Hand-written arm64 field arithmetic, ≈ 5,000 lines | 25–30 ms | not applied |
+    | 2 | WHIR query constraints via FFT | Σ_j c_j·eq(pow(y_j), ·) = Mᵀ(V), V[e] = Σ_j c_j·y_j^e: R FFTs of size 2^m instead of one eq table per query | est. 15–20 ms; measured −5.5 to −6.5 ms (88.6 → 82.9 ms ZK, 72.8 → 66.4 ms no ZK; 2^16 rows 326 → 304 ms) | done, branch `perf/whir-query-eqs-fft` |
+    | 2b | Fused weight forms and inner products (`combineCachedForms`) | The rest of the WHIR-opening estimate: the inner products ⟨table, weight⟩ are now 9 % of prover CPU | est. 5–10 ms | not applied |
+    | 3 | Gruen's eq factoring in the PIOP sumchecks (ePrint 2024/108) | Gate zerocheck and the 16 grand-product layers: one degree less per round | 10–15 ms | not applied |
+    | 4 | Persistent worker pool | Goroutine start/wake-up is 45 % of our prover CPU | 3–8 ms | not applied |
+    | 5 | Encode fused with leaf hashing over pruned cosets | The coset FFT of the FFT inspection; no Montgomery conversion before hashing | 3–6 ms | not applied |
+    | 6 | Random rows drawn in one call | Fewer RNG calls | 1–2 ms | not applied |
+
+    | # | Change (verifier) | Est. saving |
+    |---|---|---|
+    | 1 | Folding with half the multiplications, power tables for ω^i, query-check fast paths | 1.5 ms |
+    | 2 | 2-way hardware SHA-256, cache of the upper Merkle levels, hashing proof bytes directly | 0.8 ms |
+    | 3 | No allocations (decoder arena, stack buffers); matters most under parallel load | 0.4 ms |
+    | 4 | Transcript without big.Int | 0.25 ms |
 - Inspect the FFT parts in WHIR (questionable).
   - Inspected: every WHIR commitment encodes one table with a zero-padded FFT on the full domain. Measured per encode (11 cores): round 0 (2^16 coefficients into 2^19 points) 21.5 ms, done twice with ZK (W and mask); rounds 1–3 (2^12→2^18, 2^8→2^17, 2^4→2^16) 10.7 + 5.0 + 1.9 ms. Encoding is ≈ 61 ms of the 107 ms ZK prove, ≈ 39 of 87 ms without ZK.
   - The waste is zero padding: the domain halves per round while the variables drop by k = 4, so round 3 encodes 16 coefficients into 65 536 points. A coset encoding (N/n FFTs of size n, no bit reversals) was checked equal to `encode` and measured 6.5 ms (−39 %) and 2.3 ms (−54 %) for rounds 1–2; the naive prototype was slower for round 0 (only 8 cosets) and round 3 (4096 tiny tasks). Estimated gain if done well: ≈ 15 % of prove time. Not implemented (needs go-ahead).
