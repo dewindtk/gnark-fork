@@ -114,6 +114,10 @@ Beyond 7.2 our opening reveals every committed polynomial at the mask's out-of-d
 
 A Merkle path shows hashes of unopened leaves. Each leaf of the trees of W and of M is hashed with a fresh 256-bit salt, so in the random-oracle model an unopened leaf's hash is independent of its content unless the salt is guessed. This is the leaf salting of the BCS construction (ePrint 2016/116, §7.4 as recorded in `ZK-DESIGN.md`; **S**, not re-read for our tree layout). The trees of the later WHIR oracles are not salted: they are functions of f*. The setup tree is public. **T**: `whir.TestSaltedLeaves`, `bn254.TestRotateAndSalt`.
 
+### Step 3d — precomputed masks (optional)
+
+A proving key may hold a pool of masks M sampled and committed in advance (`ProvingKey.PrecomputeMasks`, `ProvingKey.RefillMasks`; `backend/hyperplonk/bn254/maskpool.go`). Steps 3b and 3c use only that M and its salts are uniform, independent of the witness, of the transcript and of every other mask, and used in one proof. A pooled mask is drawn from the same source (`internal/rnd`) in the same way as a fresh one, before the witness and the transcript exist; when it was drawn does not enter the argument. It is taken out of the pool under a lock before use and never put back, so no two proofs receive the same mask. Each pooled mask carries the digest of the verifying key it was made for, which fixes the WHIR parameters; a mask whose digest differs from the key's is dropped, not used. Proof format, proof distribution and verifier are unchanged. Without a pool the prover samples a fresh mask per proof, as before. A pooled mask must be kept as secret as the witness until it is used. Keys without zero knowledge ignore the pool. **T**: `bn254.TestMaskPoolSingleUse`, `TestMaskPoolConcurrent` (under `-race`), `TestMaskPoolOtherKey`.
+
 ### Step 4 — composition (O)
 
 Fix a witness and the verifier's coins. The view is built in this order:

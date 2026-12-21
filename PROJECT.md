@@ -853,3 +853,8 @@ Ideas noted for the FFT cost (≈ 55 % of HyperPlonk proving):
 2. WHIR over a small field (BabyBear / KoalaBear / Goldilocks with an extension field for 128-bit challenges): much cheaper multiplications and SIMD, but the spend/output circuits would have to leave BN254 fr.
 3. Replace WHIR by an FFT-free multilinear PCS: linear-time-code schemes (Brakedown, BaseFold with foldable/expander codes; larger proofs or slower verification) or curve-based ones (KZG needs an SRS and is not PQ; Hyrax/Dory use MSMs and other trade-offs).
 - Our own earlier measurements against idea 1: committing the mask ahead of time saves about 12 ms of prove latency (≈ 11 %, no CPU saved), not ~25 %; UD with ρ = 1/4, k = 3 measured prove −15 % and proof −11 % (891 vs 1001 KiB). The higher rate needs more queries per round, but the proof still came out smaller.
+
+### HyperPlonk mask pool (branch `feat/hyperplonk-mask-pool`)
+- Idea 1 above, first half, implemented as opt-in: `ProvingKey.PrecomputeMasks(n)`, `RefillMasks(ctx, target)`, `PooledMasks()`, `DiscardMasks()` (`backend/hyperplonk/bn254/maskpool.go`). Masks are bound to the vk digest, taken under a lock and never reused; empty pool = old path; NoZK keys ignore it. ZK argument: `ZK-SECURITY.md` step 3d.
+- Measured at 2^14 rows, ZK, median of 25 alternating runs, three repeats on a shared machine: empty 97.8 / 83.7 / 77.4 ms, filled 82.9 / 76.3 / 68.3 ms (−7 to −15 ms). Matches the earlier ≈ 12 ms estimate.
+- Ported to Panurus (branch `feat/zkatsnark-hyperplonk-mask-pool`). Open: whether pooled masks should be wiped when discarded (unused masks reveal nothing about any proof).
