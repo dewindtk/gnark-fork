@@ -56,10 +56,11 @@ import (
 	"github.com/consensys/gnark/backend/hyperplonk/internal/whir"
 )
 
-// Fixed parameters (docs/hyperplonk/PLAN.md, D1, D7).
+// Fixed parameters (docs/hyperplonk/PLAN.md, D1, D7, D10).
 const (
 	logInvRate   = 2   // ρ = 1/4 (D7: measured best trade-off, PLAN.md)
 	folding      = 3   // k
+	maxFinalVars = 7   // early stopping: f̂_M has at most 2^7 coefficients (D10)
 	securityBits = 128 // every round-by-round error ≤ 2^−128
 )
 
@@ -131,7 +132,7 @@ type Proof struct {
 
 // params returns the WHIR parameters: all polynomials have μ+2 variables.
 func (vk *VerifyingKey) params() (whir.Params, error) {
-	p, err := whir.NewParams(vk.NumVars+2, logInvRate, folding, securityBits, vk.Regime)
+	p, err := whir.NewParams(vk.NumVars+2, logInvRate, folding, maxFinalVars, securityBits, vk.Regime)
 	if err != nil {
 		return p, ErrTooLarge
 	}
@@ -142,9 +143,9 @@ func (vk *VerifyingKey) params() (whir.Params, error) {
 // first thing absorbed into the transcript.
 func (vk *VerifyingKey) digest() [sha256.Size]byte {
 	h := sha256.New()
-	h.Write([]byte("gnark/hyperplonk/bn254/vk/v7"))
-	var hdr [48]byte
-	for i, v := range []int{vk.NumVars, vk.NbPublic, vk.mode(), logInvRate, folding, securityBits} {
+	h.Write([]byte("gnark/hyperplonk/bn254/vk/v8"))
+	var hdr [56]byte
+	for i, v := range []int{vk.NumVars, vk.NbPublic, vk.mode(), logInvRate, folding, maxFinalVars, securityBits} {
 		binary.BigEndian.PutUint64(hdr[8*i:], uint64(v))
 	}
 	h.Write(hdr[:])
@@ -185,7 +186,7 @@ func (vk *VerifyingKey) index() *piop.Index {
 // the first iteration and blindingSlack further values.
 func minRows(regime Regime) (int, error) {
 	for mu := 1; mu <= 20; mu++ {
-		p, err := whir.NewParams(mu+2, logInvRate, folding, securityBits, regime)
+		p, err := whir.NewParams(mu+2, logInvRate, folding, maxFinalVars, securityBits, regime)
 		if err != nil {
 			return 0, err
 		}

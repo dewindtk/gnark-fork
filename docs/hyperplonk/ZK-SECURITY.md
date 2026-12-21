@@ -108,6 +108,8 @@ Proof. After the batching challenge every prover message of WHIR (sumcheck round
 
 Beyond 7.2 our opening reveals every committed polynomial at the mask's out-of-domain point. For W this is one of the values of Lemma B.
 
+Early stopping (PLAN.md, D10) does not change this. The final polynomial f̂_M, now of up to 2^7 values instead of at most 2^(k−1), is still computed from f* and the coins: f̂_M(b) = f̂*(α, b) for the folding challenges α. In 7.2 the verifier sees f* in full, so any number of values of its foldings is covered by the same simulator. What the opening reads of the committed words is unchanged: the queries of the first iteration, t₀ leaves of 2^k positions (`minRows` depends on round 0 only). When only one iteration remains, its queries are the final queries, which are then the first-iteration queries with the same t₀.
+
 **T**: `whir.TestOpeningDependsOnlyOnTheMaskedCombination` (two different polynomials with compensating masks give identical later messages).
 
 ### Step 3c — salted leaves hide what is not opened

@@ -864,3 +864,19 @@ Ideas noted for the FFT cost (≈ 55 % of HyperPlonk proving):
 - 2^14 rows, median of three alternated runs: proof UD 891 → 593 KiB (ZK), 740 → 493 KiB (no ZK); Johnson 515 → 369 KiB (ZK), 405 → 291 KiB (no ZK). Verify UD 4.5 → 4.0 ms (ZK), 3.3 → 2.9 ms (no ZK); Johnson 2.8 → 2.5 ms, 1.8 → 1.5 ms. Prove unchanged within noise. Length prefixes account for ≈ 16 KiB of the UD saving.
 - Ported to Panurus (branch `feat/zkatsnark-whir-merkle-multiproofs`). Its hyperplonk regression vectors already failed on `main` before this change (frozen keys predate the rate change); not regenerated.
 - Next: review of the multi-proof verifier; regenerate the Panurus vectors when the format settles.
+
+### HyperPlonk: WHIR early stopping
+- Branch `feat/whir-early-stop`: `whir.NewParams` takes `maxFinalVars`; the schedule stops once at most that many variables remain (at least one iteration) and sends the larger final polynomial in clear. Default 7 (PLAN.md D10), bound into the vk digest (`vk/v8`) and the vk encoding (format version 6; other values rejected). Verifier reads f̂_M on query subgroups off one small FFT and table entries directly, so the bigger final polynomial costs no verify time.
+- Threshold sweep, 2^14 rows (m = 16, ρ = 1/4, k = 3; schedule 16, 13, 10, 7, 4 → final 1 variable):
+
+  | maxFinalVars | Iterations | UD ZK | UD no ZK | Johnson ZK | Johnson no ZK | Verify UD / J (ZK) |
+  |---|---|---|---|---|---|---|
+  | 0 (old) | 5 | 891 KiB | 740 KiB | 515 KiB | 405 KiB | 4.3 / 2.7 ms |
+  | 4 | 4 | 812 KiB | 661 KiB | 500 KiB | 389 KiB | 4.0 / 2.7 ms |
+  | **7** | 3 | **733 KiB** | **581 KiB** | **482 KiB** | **371 KiB** | 3.8 / 2.7 ms |
+  | 10 | 2 | 672 KiB | 521 KiB | 480 KiB | 369 KiB | 3.9 / 4.4 ms |
+
+  Prove falls 1–3 ms per dropped iteration. Before → after at 7 (back to back, medians): UD ZK prove 77 → 74 ms, verify 4.28 → 3.82 ms; UD no ZK 61 → 57 ms, 3.22 → 2.88 ms; Johnson ZK 76 → 74 ms, 2.67 → 2.73 ms; Johnson no ZK 60 → 57 ms, 1.70 → 1.84 ms. Without the verifier changes, 7 cost +35 % (UD) / +55 % (Johnson) verify time.
+- Security: Construction 5.1 leaves M and Σk_i ≤ m free; the cut schedule's terms are a prefix of the full one's plus ε_fin at the new last iteration (THEORY S21). ZK: f̂_M is a function of the masked combination; first-iteration reveal unchanged (ZK-SECURITY.md step 3b).
+- Ported to Panurus (`feat/zkatsnark-whir-early-stop`), hyperplonk golden vectors regenerated (format change).
+- Next: nothing pending for this change; Octopus multi-proofs (Angelo §3.2) remain the next proof-size item.
