@@ -39,7 +39,7 @@ What one proof shows the verifier:
 | V3 | W at the out-of-domain points of W and of M, at (r, 1, 1) and at the wiring point q | step 3a |
 | V4 | the k codeword values of W in the leaves opened in the first iteration | step 3a |
 | V5 | all WHIR messages, the values of M, the opened leaves of M | step 3b |
-| V6 | Merkle roots and authentication paths of the trees of W and M | step 3c |
+| V6 | Merkle roots of the trees of W and M, and the multi-proof nodes of the opened positions (a subset of their authentication paths) | step 3c |
 | V7 | values of Q, C, S; the value of W on the merged pad constraint | public: computed from the circuit, or from V2 and the verifier's coins |
 
 ## 3. The steps
@@ -112,7 +112,7 @@ Beyond 7.2 our opening reveals every committed polynomial at the mask's out-of-d
 
 ### Step 3c — salted leaves hide what is not opened
 
-A Merkle path shows hashes of unopened leaves. Each leaf of the trees of W and of M is hashed with a fresh 256-bit salt, so in the random-oracle model an unopened leaf's hash is independent of its content unless the salt is guessed. This is the leaf salting of the BCS construction (ePrint 2016/116, §7.4 as recorded in `ZK-DESIGN.md`; **S**, not re-read for our tree layout). The trees of the later WHIR oracles are not salted: they are functions of f*. The setup tree is public. **T**: `whir.TestSaltedLeaves`, `bn254.TestRotateAndSalt`.
+A Merkle path shows hashes of unopened leaves. Each leaf of the trees of W and of M is hashed with a fresh 256-bit salt, so in the random-oracle model an unopened leaf's hash is independent of its content unless the salt is guessed. This is the leaf salting of the BCS construction (ePrint 2016/116, §7.4 as recorded in `ZK-DESIGN.md`; **S**, not re-read for our tree layout). Openings are Merkle multi-proofs (`whir/merkle.go`): for the opened positions, each tree sends the siblings of the nodes on their paths that are not themselves on a path, once each, in an order fixed by the set of positions, and each repeated position is opened once. Every node sent belongs to the authentication path of an opened position, and which nodes are sent depends on the positions only, which are public coins; so the verifier sees a subset of what individual paths showed, and the argument above applies unchanged. The trees of the later WHIR oracles are not salted: they are functions of f*. The setup tree is public. **T**: `whir.TestSaltedLeaves`, `bn254.TestRotateAndSalt`; `whir.TestMultiPathMatchesPaths` (every node sent lies on an opened position's path).
 
 ### Step 3d — precomputed masks (optional)
 

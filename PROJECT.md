@@ -858,3 +858,9 @@ Ideas noted for the FFT cost (≈ 55 % of HyperPlonk proving):
 - Idea 1 above, first half, implemented as opt-in: `ProvingKey.PrecomputeMasks(n)`, `RefillMasks(ctx, target)`, `PooledMasks()`, `DiscardMasks()` (`backend/hyperplonk/bn254/maskpool.go`). Masks are bound to the vk digest, taken under a lock and never reused; empty pool = old path; NoZK keys ignore it. ZK argument: `ZK-SECURITY.md` step 3d.
 - Measured at 2^14 rows, ZK, median of 25 alternating runs, three repeats on a shared machine: empty 97.8 / 83.7 / 77.4 ms, filled 82.9 / 76.3 / 68.3 ms (−7 to −15 ms). Matches the earlier ≈ 12 ms estimate.
 - Ported to Panurus (branch `feat/zkatsnark-hyperplonk-mask-pool`). Open: whether pooled masks should be wiped when discarded (unused masks reveal nothing about any proof).
+
+### HyperPlonk: Merkle multi-proofs in WHIR openings
+- Branch `feat/whir-merkle-multiproofs` (PLAN D9): per tree and round the proof sends the nodes needed to recompute the root from all opened leaves together, each once, instead of one authentication path per query; each distinct position is opened once. Default, no option; proof format version 6 (keys stay at 5). Leaf and salt lengths are written once per tree.
+- 2^14 rows, median of three alternated runs: proof UD 891 → 593 KiB (ZK), 740 → 493 KiB (no ZK); Johnson 515 → 369 KiB (ZK), 405 → 291 KiB (no ZK). Verify UD 4.5 → 4.0 ms (ZK), 3.3 → 2.9 ms (no ZK); Johnson 2.8 → 2.5 ms, 1.8 → 1.5 ms. Prove unchanged within noise. Length prefixes account for ≈ 16 KiB of the UD saving.
+- Ported to Panurus (branch `feat/zkatsnark-whir-merkle-multiproofs`). Its hyperplonk regression vectors already failed on `main` before this change (frozen keys predate the rate change); not regenerated.
+- Next: review of the multi-proof verifier; regenerate the Panurus vectors when the format settles.
